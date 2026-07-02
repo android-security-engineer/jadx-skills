@@ -111,13 +111,42 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 			"ALLOW_ALL_HOSTNAME_VERIFIER|setHostnameVerifier\\s*\\(.*ALLOW_ALL");
 
 	/**
-	 * An anonymous {@code HostnameVerifier} subclass whose body unconditionally returns true — the
-	 * classic custom-verifier bypass. Matched at CLASS scope (DOTALL) because jadx emits the anonymous
-	 * class across multiple lines; the parameter list after {@code HostnameVerifier} is required so a
-	 * real verifier ({@code return host.equals(h);}) does not fire. Package-private for testing.
+	 * An anonymous {@code HostnameVerifier} subclass whose {@code verify()} body unconditionally
+	 * returns true — the classic custom-verifier bypass. Matched at CLASS scope (DOTALL) because jadx
+	 * emits the anonymous class across multiple lines; the parameter list after {@code HostnameVerifier}
+	 * is required so a real verifier ({@code return host.equals(h);}) does not fire.
+	 *
+	 * <p>The match is scoped to a single {@code verify(...)} method body via {@code [^{}]*?} (no brace
+	 * crossing) so the {@code return true;} must live INSIDE that verifier's own body. The previous
+	 * greedy {@code .*} (DOTALL) would hop past a legitimate verifier's closing brace and match any
+	 * unrelated {@code return true;} elsewhere in the class — a FALSE-POSITIVE AMPLIFIER that flagged a
+	 * valid verifier as a high-severity bypass whenever some unrelated method returned true. Verified
+	 * (25th audit dimension): a class with a real {@code return "a".equals(h);} verifier plus an
+	 * unrelated {@code boolean isEnabled(){return true;}} no longer fires. Package-private for testing.
 	 */
 	static final Pattern ANON_HOSTNAME_VERIFIER_TRUE = Pattern.compile(
-			"HostnameVerifier\\s*\\([^)]*\\)\\s*\\{.*return\\s+true\\s*;", Pattern.DOTALL);
+			"HostnameVerifier\\s*\\([^)]*\\)\\s*\\{[^{}]*?verify\\s*\\([^)]*\\)\\s*\\{[^{}]*?return\\s+true\\s*;\\s*\\}",
+			Pattern.DOTALL);
+	/**
+	 * A {@code hostnameVerifier(} installer call (OkHttp builder, or {@code setHostnameVerifier}). Class-
+	 * scope gate for {@link #LAMBDA_HOSTNAME_VERIFIER_TRUE} — without it the lambda pattern alone could
+	 * match an unrelated synthetic {@code lambda$..$N(){ return true; }} that has nothing to do with
+	 * hostname verification. Package-private for testing.
+	 */
+	static final Pattern HOSTNAME_VERIFIER_CALL = Pattern.compile("hostnameVerifier\\s*\\(|setHostnameVerifier\\s*\\(");
+	/**
+	 * A desugared-lambda hostname verifier that always returns true. d8 lowers
+	 * {@code hostnameVerifier((h, s) -> true)} into an anonymous {@code HostnameVerifier} whose
+	 * {@code verify()} body is {@code return X.lambda$m$N(...);} — a synthetic bridge — and the real
+	 * {@code return true;} lives in the synthetic {@code lambda$m$N} method. So
+	 * {@link #ANON_HOSTNAME_VERIFIER_TRUE} (which matches an inline {@code return true;} inside the
+	 * anonymous body) misses the lambda form entirely — a silent FN. This pattern catches the synthetic
+	 * {@code lambda$name$index(...)\{ return true; }} method; paired with a class-scope
+	 * {@link #HOSTNAME_VERIFIER_CALL} it is the lambda-form hostname bypass. Mirrors {@code SslScan}'s
+	 * {@code LAMBDA_TRUE}. Package-private for testing (25th audit dimension).
+	 */
+	static final Pattern LAMBDA_HOSTNAME_VERIFIER_TRUE = Pattern.compile(
+			"lambda\\$\\w+\\$\\d+\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
 	private static final Pattern OKHTTP_BUILDER = Pattern.compile("OkHttpClient\\.Builder");
 	private static final Pattern OKHTTP_SSL = Pattern.compile(
 			"sslSocketFactory|hostnameVerifier|connectionSpecs|certificatePinner");
@@ -229,15 +258,24 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 				cleartextFlag[0] = true;
 			}
 
-			// Anonymous HostnameVerifier that unconditionally returns true — class-level (DOTALL)
-			// because jadx emits the anonymous class across multiple lines. The old per-line arm
-			// was dead (required '{' to follow HostnameVerifier immediately; Java syntax is
-			// HostnameVerifier() with a parameter list). Report before the insecure_okhttp early-out
-			// so a TLS-configured builder that also installs a bypass verifier still fires.
-			if (findings.size() < limit && ANON_HOSTNAME_VERIFIER_TRUE.matcher(code).find()) {
+			// HostnameVerifier that unconditionally returns true — class-level (DOTALL) because jadx
+			// emits the anonymous class across multiple lines. Two forms:
+			//  (a) ANON_HOSTNAME_VERIFIER_TRUE — a hand-written anonymous class whose verify() body is an
+			//      inline `return true;` (jadx keeps the body verbatim, no bridge).
+			//  (b) LAMBDA_HOSTNAME_VERIFIER_TRUE — a desugared lambda `(h,s)->true`, which d8 lowers to an
+			//      anonymous verifier whose verify() bridges to a synthetic `lambda$m$N(){ return true; }`
+			//      method; the inline body has no `return true;`, so (a) misses it — was a silent FN.
+			//      Gated by HOSTNAME_VERIFIER_CALL so an unrelated synthetic lambda$m$N does not fire.
+			// Report before the insecure_okhttp early-out so a TLS-configured builder that also installs a
+			// bypass verifier still fires. (25th audit dimension: jadx lambda-desugar form mismatch.)
+			if (findings.size() < limit
+					&& (ANON_HOSTNAME_VERIFIER_TRUE.matcher(code).find()
+							|| (HOSTNAME_VERIFIER_CALL.matcher(code).find()
+									&& LAMBDA_HOSTNAME_VERIFIER_TRUE.matcher(code).find()))) {
 				findings.add(finding("no_hostname_verify", "high", fullName, 0,
-						"Anonymous HostnameVerifier that unconditionally returns true — does not verify "
-								+ "the server certificate matches the expected hostname; enables MITM attacks"));
+						"HostnameVerifier that unconditionally returns true (anonymous class or desugared "
+								+ "lambda) — does not verify the server certificate matches the expected "
+								+ "hostname; enables MITM attacks"));
 				highSeverityCount++;
 			}
 

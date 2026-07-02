@@ -67,10 +67,16 @@ class NetworkTrafficAnonVerifierAndCleartextTest {
 	void oldDeadCodeArmDidNotRequireParameterList() {
 		// The OLD arm `HostnameVerifier\s*\{.*return true` would NOT match this (no '{' after
 		// HostnameVerifier — there is a '(' parameter list first). The new pattern matches it.
+		// Uses the REAL jadx form (a verify(...) method body holding `return true;`) — jadx always
+		// emits the interface method signature, so the pattern is anchored on `verify(...)` to scope
+		// the `return true;` to the verifier's OWN body (avoids the FP-amplifier of matching an
+		// unrelated `return true;` elsewhere in the class). See 25th audit dimension.
 		assertFalse(java.util.regex.Pattern.compile("HostnameVerifier\\s*\\{.*return\\s+true").matcher(
-				"new HostnameVerifier() { return true; }").find(),
+				"new HostnameVerifier() {\n    public boolean verify(String h, SSLSession s) { return true; }\n}").find(),
 				"the OLD dead-code arm must NOT match (proves it was dead); the new pattern does");
-		assertTrue(ANON_HV.matcher("new HostnameVerifier() { return true; }").find(),
+		assertTrue(ANON_HV.matcher("new HostnameVerifier() {\n"
+				+ "    public boolean verify(String h, SSLSession s) { return true; }\n"
+				+ "}").find(),
 				"the new pattern matches where the old arm failed");
 	}
 

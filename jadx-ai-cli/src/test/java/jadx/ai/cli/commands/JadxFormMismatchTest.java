@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Guards the 19th, 20th & 21st audit dimensions: detector patterns must match jadx-decompiled Java
+ * Guards the 19th–22nd & 25th audit dimensions: detector patterns must match jadx-decompiled Java
  * forms, not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
  * <ol>
  *   <li><b>constant folding</b> (19th) — a {@code static final String} like {@code Intent.ACTION_VIEW}
@@ -34,6 +34,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       misses), the array has no {@code \{} body (literal-arm misses), the sink has no literal
  *       (inline arm misses). Recovered via class-scope AND of crypto sink ∧ sized new byte[16|24|32]
  *       ∧ ≥2 element literal stores.</li>
+ *   <li><b>lambda desugaring</b> (25th) — d8 lowers {@code hostnameVerifier((h,s)->true)} into an
+ *       anonymous {@code HostnameVerifier} whose {@code verify()} body is a synthetic-bridge call
+ *       {@code return X.lambda$m$N(...);} (NOT an inline {@code return true;}); the real
+ *       {@code return true;} lives in the synthetic {@code lambda$m$N} method. A pattern matching an
+ *       inline {@code return true;} in the anonymous body misses the lambda form — a silent FN. And
+ *       the inverse FP-amplifier: a greedy {@code .*} (DOTALL) matching an inline {@code return true;}
+ *       hops past a legitimate verifier's closing brace and matches any unrelated {@code return true;}
+ *       elsewhere in the class. Fixed by scoping the inline arm to one {@code verify(...)} body
+ *       ({@code [^{}]*?}, no brace crossing) AND adding a separate {@code lambda$m$N{ return true; }}
+ *       arm gated by a {@code hostnameVerifier(} installer call.</li>
  * </ol>
  *
  * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
@@ -630,5 +640,81 @@ class JadxFormMismatchTest {
 		// ensures `Exception` is whole, but `IOException` does NOT match (it's a different type).
 		assertFalse(CATCH_ALL.matcher("        } catch (IOException e) {").find(),
 				"a specific `catch (IOException e)` must NOT fire the catch-all rule (it's specific, not broad)");
+	}
+
+	// ---- NetworkTrafficScanCommand hostname-verifier bypass: lambda desugaring (25th dim) ----
+	// d8 lowers `hostnameVerifier((h,s)->true)` into an anonymous HostnameVerifier whose verify() body is a
+	// synthetic bridge `return X.lambda$m$N(...);` (NOT an inline `return true;`); the real
+	// `return true;` lives in the synthetic `lambda$m$N` method. The inline-body arm misses the lambda
+	// form (silent FN); a greedy `.*` inline arm ALSO FP-amplifies by hopping past a legitimate verifier's
+	// brace to match an unrelated `return true;` elsewhere in the class.
+
+	private static final Pattern ANON_HV_TRUE = NetworkTrafficScanCommand.ANON_HOSTNAME_VERIFIER_TRUE;
+	private static final Pattern LAMBDA_HV_TRUE = NetworkTrafficScanCommand.LAMBDA_HOSTNAME_VERIFIER_TRUE;
+	private static final Pattern HV_CALL = NetworkTrafficScanCommand.HOSTNAME_VERIFIER_CALL;
+
+	@Test
+	void anonHostnameVerifierTrueMatchesHandWrittenInlineBody() {
+		// Real jadx form for a HAND-WRITTEN anonymous class: verify() body is an inline `return true;`.
+		// Verified via javac->d8->jadx probe (NtAnonProbe). Must fire.
+		String decompiled = "return new OkHttpClient.Builder().hostnameVerifier(new HostnameVerifier(this) {\n"
+				+ "            @Override\n"
+				+ "            public boolean verify(String str, SSLSession sSLSession) {\n"
+				+ "                return true;\n"
+				+ "            }\n"
+				+ "        }).build();";
+		assertTrue(ANON_HV_TRUE.matcher(decompiled).find(),
+				"a hand-written anonymous HostnameVerifier with an inline `return true;` must fire");
+	}
+
+	@Test
+	void lambdaHostnameVerifierTrueMatchesDesugaredBridgeForm() {
+		// Real jadx form for a LAMBDA `(h,s)->true`: verify() body bridges to `lambda$m$N`, the real
+		// `return true;` is in the synthetic `lambda$m$N` method. ANON_HV_TRUE (inline body) misses it
+		// (silent FN); LAMBDA_HV_TRUE + HV_CALL gate catches it. Verified via probe (NtLambdaProbe2).
+		String decompiled = "return new OkHttpClient.Builder().hostnameVerifier(new HostnameVerifier() {\n"
+				+ "            @Override\n"
+				+ "            public final boolean verify(String str, SSLSession sSLSession) {\n"
+				+ "                return NtLambdaProbe2.lambda$build$0(str, sSLSession);\n"
+				+ "            }\n"
+				+ "        }).build();\n"
+				+ "    static boolean lambda$build$0(String str, SSLSession sSLSession) {\n"
+				+ "        return true;\n"
+				+ "    }";
+		assertFalse(ANON_HV_TRUE.matcher(decompiled).find(),
+				"the inline-body arm must MISS the desugared-lambda form (the real return true; is in "
+						+ "lambda$m$N, not the anonymous body) — this was the silent FN");
+		assertTrue(HV_CALL.matcher(decompiled).find() && LAMBDA_HV_TRUE.matcher(decompiled).find(),
+				"the lambda arm (gated by a hostnameVerifier( call) must catch the desugared form");
+	}
+
+	@Test
+	void anonHostnameVerifierTrueRejectsLegitVerifierPlusUnrelatedReturnTrue() {
+		// FP-AMPLIFIER guard: a LEGITIMATE anonymous verifier (`return "a".equals(h);`) plus an UNRELATED
+		// `return true;` elsewhere in the class. The old greedy `.*` (DOTALL) hopped past the verifier's
+		// closing brace and matched the unrelated `return true;`, flagging a valid verifier as a bypass.
+		// The scoped `[^{}]*?` (no brace crossing) keeps the `return true;` inside the SAME verify() body.
+		String decompiled = "public class C {\n"
+				+ "    public void build() {\n"
+				+ "        new HostnameVerifier() {\n"
+				+ "            public boolean verify(String h, SSLSession s) { return \"a\".equals(h); }\n"
+				+ "        };\n"
+				+ "    }\n"
+				+ "    public boolean isEnabled() { return true; }\n"
+				+ "}";
+		assertFalse(ANON_HV_TRUE.matcher(decompiled).find(),
+				"a legitimate verifier must NOT fire just because some unrelated method returns true "
+						+ "(the old greedy .* did — a FALSE-POSITIVE AMPLIFIER)");
+	}
+
+	@Test
+	void lambdaHostnameVerifierTrueRejectsLegitLambdaVerifier() {
+		// A legitimate lambda verifier (`return "a".equals(h);`) desugars to a `lambda$m$N` whose body is
+		// NOT `return true;` — so LAMBDA_HV_TRUE must not fire. (No FP on a real hostname check.)
+		String decompiled = "    static boolean lambda$check$0(String h, SSLSession s) {\n"
+				+ "        return \"a\".equals(h);\n"
+				+ "    }";
+		assertFalse(LAMBDA_HV_TRUE.matcher(decompiled).find(),
+				"a legitimate lambda verifier (return \"a\".equals(h)) must NOT fire the lambda-true arm");
 	}
 }
