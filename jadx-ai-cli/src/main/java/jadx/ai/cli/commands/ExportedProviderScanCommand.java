@@ -100,8 +100,13 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 	/** A canonical-path / normalize / prefix-bound guard that suppresses path traversal. Package-private for testing. */
 	static final Pattern CANONICAL_GUARD = Pattern.compile(
 			"getCanonicalPath|getCanonicalFile|toRealPath|normalize\\s*\\(|\\.startsWith\\s*\\(");
+	// FLAG_GRANT_READ_URI_PERMISSION=1, FLAG_GRANT_WRITE_URI_PERMISSION=2 — verified against
+	// android.jar: in android.content.Intent NO other flag equals 1/2/3, so the small literal
+	// is unambiguous. Both static final int, jadx folds to addFlags(1|2|3)/setFlags(1|2|3) —
+	// a DISTINCT path from grantUriPermission() (grant via Intent flag), which the surviving
+	// grantUriPermission\(/setGrantUriPermissions arms do not cover. Verified via javac->d8->jadx.
 	private static final Pattern GRANT = Pattern.compile(
-			"grantUriPermission\\s*\\(|FLAG_GRANT_(READ|WRITE)_URI_PERMISSION|setGrantUriPermissions");
+			"grantUriPermission\\s*\\(|addFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|setFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|FLAG_GRANT_(READ|WRITE)_URI_PERMISSION|setGrantUriPermissions");
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {

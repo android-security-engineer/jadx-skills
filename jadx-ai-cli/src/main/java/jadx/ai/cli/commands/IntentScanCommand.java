@@ -78,7 +78,13 @@ public class IntentScanCommand extends AbstractCommand {
 					"Dynamic broadcast receiver — without RECEIVER_NOT_EXPORTED or a permission it is world-reachable"),
 			new Rule("new\\s+Intent\\s*\\(\\s*\"", "implicit_intent", "low",
 					"Implicit Intent built from an action string — ensure no sensitive extras and set a package/component when possible"),
-			new Rule("grantUriPermission\\s*\\(|FLAG_GRANT_WRITE_URI_PERMISSION|FLAG_GRANT_READ_URI_PERMISSION", "uri_grant", "info",
+			// FLAG_GRANT_READ_URI_PERMISSION=1, FLAG_GRANT_WRITE_URI_PERMISSION=2 (verified against
+			// android.jar: in android.content.Intent NO other flag equals 1, 2, or 3, so the small
+			// literal is unambiguous for a URI grant). Both are static final int and jadx folds them
+			// to addFlags(1|2|3) / setFlags(1|2|3) — a DISTINCT code path from grantUriPermission()
+			// (grant via Intent flag, not an explicit grant call), which the grantUriPermission\(
+			// arm does not cover. Verified via javac->d8->jadx.
+			new Rule("grantUriPermission\\s*\\(|addFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|setFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|FLAG_GRANT_WRITE_URI_PERMISSION|FLAG_GRANT_READ_URI_PERMISSION", "uri_grant", "info",
 					"URI permission grant — verify the receiving component and that the grant is scoped/temporary"));
 
 	@Override

@@ -183,6 +183,26 @@ class FoldedConstantsScanTest {
 				"SIGNATURE_VERIFY must still match via the literal arm without any .signatures read");
 	}
 
+	// ---- IntentScan uri_grant (Rule encapsulated; verified end-to-end) ----
+	// FLAG_GRANT_READ_URI_PERMISSION=1, FLAG_GRANT_WRITE_URI_PERMISSION=2, READ|WRITE=3. Verified
+	// against android.jar: in android.content.Intent NO other flag equals 1/2/3, so the small literal
+	// is unambiguous. The fixture's grant() sets the grant via Intent flag (addFlags/setFlags) with NO
+	// grantUriPermission() call — a DISTINCT path the grantUriPermission\( arm does not cover.
+
+	@Test
+	void intentScanFlagsUriGrantOnFoldedAddFlagsLiterals() {
+		// addFlags(1) / addFlags(2) / addFlags(3) / setFlags(1) — FLAG_GRANT_*_URI_PERMISSION folded.
+		assertTrue(decompiled.contains("addFlags(1)"), "fixture must contain folded addFlags(1): " + decompiled);
+		assertTrue(decompiled.contains("addFlags(2)"), "fixture must contain folded addFlags(2): " + decompiled);
+		assertTrue(decompiled.contains("addFlags(3)"), "fixture must contain folded addFlags(3): " + decompiled);
+		assertFalse(decompiled.contains("grantUriPermission"),
+				"fixture must NOT call grantUriPermission (else surviving arm covers the path): " + decompiled);
+		String out = runScan("intent-scan", dex.getAbsolutePath());
+		assertTrue(out.contains("\"success\": true"), "scan should succeed: " + out);
+		assertTrue(out.contains("\"uri_grant\""),
+				"uri_grant finding must surface on the folded addFlags(1|2|3) form: " + out);
+	}
+
 	// ---- TapjackingScan FLAG_WINDOW_IS_OBSCURED (defence-present info-finding) ----
 	// Separate fixture: the obscured-touch check uses MotionEvent, unrelated to the storage/notification
 	// fixture above. Verified form: (motionEvent.getFlags() & 1) != 0 — FLAG_WINDOW_IS_OBSCURED folded
