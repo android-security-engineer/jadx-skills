@@ -38,6 +38,9 @@ public class ExportCommand extends AbstractCommand {
 	@Option(names = { "--save-resources" }, description = "Use JADX saveResources() to export only resources to output dir")
 	protected boolean saveResources;
 
+	@Option(names = { "--limit" }, description = "Maximum number of files/failedClasses entries reported in the JSON summary (0 = no limit). Does NOT cap how many classes are exported to disk — only the response payload size.", defaultValue = "1000")
+	protected int limit = 1000;
+
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		if (!outputDir.exists() && !outputDir.mkdirs()) {
@@ -58,9 +61,13 @@ public class ExportCommand extends AbstractCommand {
 		}
 
 		List<ExportResult> exported = new ArrayList<>();
+		int exportedTotal = 0;
 		int errors = 0;
 		List<String> failedClasses = new ArrayList<>();
 
+		// NOTE: --limit caps only the JSON summary's files/failedClasses lists, NOT how many
+		// classes are written to disk. Every matching class is still exported; exportedCount and
+		// errorCount stay true totals so callers can tell how much the response dropped.
 		for (JavaClass cls : decompiler.getClasses()) {
 			if (packageFilter != null && !cls.getPackage().startsWith(packageFilter)) {
 				continue;
@@ -78,26 +85,33 @@ public class ExportCommand extends AbstractCommand {
 				String content = "smali".equals(exportFormat) ? cls.getSmali() : cls.getCode();
 				Files.writeString(outputPath, content != null ? content : "");
 
-				ExportResult r = new ExportResult();
-				r.className = cls.getFullName();
-				r.outputPath = outputPath.toString();
-				exported.add(r);
+				exportedTotal++;
+				if (limit <= 0 || exported.size() < limit) {
+					ExportResult r = new ExportResult();
+					r.className = cls.getFullName();
+					r.outputPath = outputPath.toString();
+					exported.add(r);
+				}
 			} catch (Exception e) {
 				// jadx getCode()/getSmali() throw JadxRuntimeException (unchecked, wrapping
 				// CodegenException/DecodeException) on malformed classes — NOT IOException. A bare
 				// catch(IOException) let these escape and abort the whole export loop midway,
 				// dropping every class after the first malformed one. Catch Exception and continue.
 				errors++;
-				failedClasses.add(cls.getFullName());
+				if (limit <= 0 || failedClasses.size() < limit) {
+					failedClasses.add(cls.getFullName());
+				}
 			}
 		}
 
 		ExportSummary summary = new ExportSummary();
-		summary.exportedCount = exported.size();
+		summary.exportedCount = exportedTotal;
 		summary.errorCount = errors;
 		summary.outputDir = outputDir.getAbsolutePath();
 		summary.files = exported;
 		summary.failedClasses = failedClasses;
+		summary.filesTruncated = limit > 0 && exportedTotal > exported.size();
+		summary.failedClassesTruncated = limit > 0 && errors > failedClasses.size();
 		return JsonOutput.ok(summary);
 	}
 
@@ -111,6 +125,8 @@ public class ExportCommand extends AbstractCommand {
 		int errorCount;
 		String outputDir;
 		List<ExportResult> files;
+		boolean filesTruncated;
 		List<String> failedClasses;
+		boolean failedClassesTruncated;
 	}
 }

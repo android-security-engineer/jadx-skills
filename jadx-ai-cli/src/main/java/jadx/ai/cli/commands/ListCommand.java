@@ -32,8 +32,8 @@ public class ListCommand extends AbstractCommand {
 	@Option(names = { "--with-inners" }, description = "Include inner classes in listing")
 	protected boolean withInners;
 
-	@Option(names = { "--limit" }, description = "Maximum number of results (0 = no limit)", defaultValue = "0")
-	protected int limit = 0;
+	@Option(names = { "--limit" }, description = "Maximum number of results (0 = no limit)", defaultValue = "500")
+	protected int limit = 500;
 
 	@Option(
 			names = { "--use-index" },
@@ -114,7 +114,7 @@ public class ListCommand extends AbstractCommand {
 				info.subPackageCount = pkg.getSubPackages().size();
 				results.add(info);
 			}
-			return JsonOutput.list(cap(results));
+			return JsonOutput.ok(wrap(results));
 		}
 		List<String> packages = decompiler.getPackages()
 				.stream()
@@ -122,7 +122,7 @@ public class ListCommand extends AbstractCommand {
 				.filter(p -> packageName == null || p.startsWith(packageName))
 				.sorted()
 				.collect(Collectors.toList());
-		return JsonOutput.list(cap(packages));
+		return JsonOutput.ok(wrap(packages));
 	}
 
 	/**
@@ -153,7 +153,7 @@ public class ListCommand extends AbstractCommand {
 			info.accessStr = row.col(5);
 			results.add(info);
 		}
-		return JsonOutput.list(cap(results));
+		return JsonOutput.ok(wrap(results));
 	}
 
 	/**
@@ -186,7 +186,7 @@ public class ListCommand extends AbstractCommand {
 			info.accessStr = cls.getAccessInfo().toString();
 			results.add(info);
 		}
-		return JsonOutput.list(cap(results));
+		return JsonOutput.ok(wrap(results));
 	}
 
 	private Object listMethods(JadxDecompiler decompiler) {
@@ -204,7 +204,7 @@ public class ListCommand extends AbstractCommand {
 			info.returnType = m.getReturnType().toString();
 			results.add(info);
 		}
-		return JsonOutput.list(cap(results));
+		return JsonOutput.ok(wrap(results));
 	}
 
 	private Object listFields(JadxDecompiler decompiler) {
@@ -222,19 +222,19 @@ public class ListCommand extends AbstractCommand {
 			info.type = f.getType().toString();
 			results.add(info);
 		}
-		return JsonOutput.list(cap(results));
+		return JsonOutput.ok(wrap(results));
 	}
 
 	/**
-	 * Apply {@code --limit} (0 = no limit) to a result list. Caps large listings (a big APK can have
-	 * tens of thousands of classes) so the MCP/CLI consumer isn't flooded; the {@code jadx_list} MCP
-	 * tool declares {@code limit} and {@code CommandDispatch.list} now wires it through.
+	 * Wrap a result list with its true count and a {@code truncated} flag. Caps large listings (a big
+	 * APK can have tens of thousands of classes) so the MCP/CLI consumer isn't flooded, and signals
+	 * when the cap fired so the consumer doesn't mistake a capped list for the complete set (an
+	 * FN-amplifier guarded by the 8th audit dimension). {@code 0 = no limit}.
 	 */
-	private <T> List<T> cap(List<T> results) {
-		if (limit <= 0 || results.size() <= limit) {
-			return results;
-		}
-		return new ArrayList<>(results.subList(0, limit));
+	private <T> ListResult wrap(List<T> results) {
+		boolean truncated = limit > 0 && results.size() > limit;
+		List<T> capped = truncated ? new ArrayList<>(results.subList(0, limit)) : results;
+		return new ListResult(capped, results.size(), truncated);
 	}
 
 	@Override
@@ -255,6 +255,18 @@ public class ListCommand extends AbstractCommand {
 		args.put("limit", limit);
 		args.put("useIndex", useIndex);
 		return args;
+	}
+
+	static class ListResult {
+		List<?> results;
+		int count;
+		boolean truncated;
+
+		ListResult(List<?> results, int count, boolean truncated) {
+			this.results = results;
+			this.count = count;
+			this.truncated = truncated;
+		}
 	}
 
 	static class ClassInfo {

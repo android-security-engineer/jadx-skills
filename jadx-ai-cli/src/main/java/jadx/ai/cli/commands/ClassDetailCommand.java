@@ -23,6 +23,9 @@ public class ClassDetailCommand extends AbstractCommand {
 	@Option(names = { "--method-short-id" }, description = "Search method by short ID (e.g. 'onCreate(Landroid/os/Bundle;)V')")
 	protected String methodShortId;
 
+	@Option(names = { "--limit" }, description = "Maximum number of list entries (dependencies/methods/fields/inner/inlined classes) returned (0 = no limit)", defaultValue = "500")
+	protected int limit = 500;
+
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
@@ -59,17 +62,34 @@ public class ClassDetailCommand extends AbstractCommand {
 		detail.topParentClass = cls.getTopParentClass().getFullName();
 
 		detail.innerClasses = new ArrayList<>();
+		int innerAdded = 0;
 		for (JavaClass inner : cls.getInnerClasses()) {
+			if (limit > 0 && innerAdded >= limit) {
+				detail.innerClassesTruncated = true;
+				break;
+			}
 			detail.innerClasses.add(inner.getFullName());
+			innerAdded++;
 		}
 
 		detail.inlinedClasses = new ArrayList<>();
+		int inlinedAdded = 0;
 		for (JavaClass inlined : cls.getInlinedClasses()) {
+			if (limit > 0 && inlinedAdded >= limit) {
+				detail.inlinedClassesTruncated = true;
+				break;
+			}
 			detail.inlinedClasses.add(inlined.getFullName());
+			inlinedAdded++;
 		}
 
 		detail.methods = new ArrayList<>();
+		int methodsAdded = 0;
 		for (JavaMethod m : cls.getMethods()) {
+			if (limit > 0 && methodsAdded >= limit) {
+				detail.methodsTruncated = true;
+				break;
+			}
 			MethodDetail md = new MethodDetail();
 			md.name = m.getName();
 			md.returnType = m.getReturnType().toString();
@@ -83,10 +103,16 @@ public class ClassDetailCommand extends AbstractCommand {
 			md.accessStr = m.getAccessFlags().toString();
 			md.defPos = m.getDefPos();
 			detail.methods.add(md);
+			methodsAdded++;
 		}
 
 		detail.fields = new ArrayList<>();
+		int fieldsAdded = 0;
 		for (JavaField f : cls.getFields()) {
+			if (limit > 0 && fieldsAdded >= limit) {
+				detail.fieldsTruncated = true;
+				break;
+			}
 			FieldDetail fd = new FieldDetail();
 			fd.name = f.getName();
 			fd.rawName = f.getRawName();
@@ -95,11 +121,20 @@ public class ClassDetailCommand extends AbstractCommand {
 			fd.accessStr = f.getAccessFlags().toString();
 			fd.defPos = f.getDefPos();
 			detail.fields.add(fd);
+			fieldsAdded++;
 		}
 
+		// totalDepsCount stays the true total (independent of --limit) so callers can tell how
+		// many dependencies were dropped when dependenciesTruncated is set.
 		detail.dependencies = new ArrayList<>();
+		int depsAdded = 0;
 		for (JavaClass dep : cls.getDependencies()) {
+			if (limit > 0 && depsAdded >= limit) {
+				detail.dependenciesTruncated = true;
+				break;
+			}
 			detail.dependencies.add(dep.getFullName());
+			depsAdded++;
 		}
 		detail.totalDepsCount = cls.getDependencies().size();
 		if (cls.getCodeParent() != null) {
@@ -152,10 +187,15 @@ public class ClassDetailCommand extends AbstractCommand {
 		String declaringClass;
 		String topParentClass;
 		List<String> innerClasses;
+		boolean innerClassesTruncated;
 		List<String> inlinedClasses;
+		boolean inlinedClassesTruncated;
 		List<MethodDetail> methods;
+		boolean methodsTruncated;
 		List<FieldDetail> fields;
+		boolean fieldsTruncated;
 		List<String> dependencies;
+		boolean dependenciesTruncated;
 		int totalDepsCount;
 		String codeParent;
 		String originalTopParentClass;

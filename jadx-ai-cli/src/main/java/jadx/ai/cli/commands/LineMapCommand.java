@@ -49,6 +49,9 @@ public class LineMapCommand extends AbstractCommand {
 	@Option(names = { "--annotation-at" }, description = "Get code annotation at position (character offset)")
 	protected int annotationAtPos = -1;
 
+	@Option(names = { "--limit" }, description = "Maximum number of entries per list (lineMap/annotations/usageMap) returned (0 = no limit)", defaultValue = "1000")
+	protected int limit = 1000;
+
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
@@ -80,6 +83,10 @@ public class LineMapCommand extends AbstractCommand {
 			Map<Integer, Integer> lineMapping = codeInfo.getCodeMetadata().getLineMapping();
 			result.lineMap = new ArrayList<>();
 			for (Map.Entry<Integer, Integer> entry : lineMapping.entrySet()) {
+				if (limit > 0 && result.lineMap.size() >= limit) {
+					result.lineMapTruncated = true;
+					break;
+				}
 				LineMapping lm = new LineMapping();
 				lm.decompiledLine = entry.getKey();
 				lm.sourceLine = entry.getValue();
@@ -90,6 +97,10 @@ public class LineMapCommand extends AbstractCommand {
 				result.annotations = new ArrayList<>();
 				Map<Integer, ICodeAnnotation> annMap = codeInfo.getCodeMetadata().getAsMap();
 				for (Map.Entry<Integer, ICodeAnnotation> entry : annMap.entrySet()) {
+					if (limit > 0 && result.annotations.size() >= limit) {
+						result.annotationsTruncated = true;
+						break;
+					}
 					AnnotationInfo annInfo = new AnnotationInfo();
 					annInfo.position = entry.getKey();
 					annInfo.type = entry.getValue().getAnnType().name();
@@ -106,6 +117,10 @@ public class LineMapCommand extends AbstractCommand {
 				result.usageMap = new ArrayList<>();
 				Map<Integer, JavaNode> usageMap = cls.getUsageMap();
 				for (Map.Entry<Integer, JavaNode> entry : usageMap.entrySet()) {
+					if (limit > 0 && result.usageMap.size() >= limit) {
+						result.usageMapTruncated = true;
+						break;
+					}
 					UsageMapEntry e = new UsageMapEntry();
 					e.position = entry.getKey();
 					if (entry.getValue() != null) {
@@ -237,8 +252,11 @@ public class LineMapCommand extends AbstractCommand {
 	static class LineMapResult {
 		String className;
 		List<LineMapping> lineMap;
+		boolean lineMapTruncated;
 		List<AnnotationInfo> annotations;
+		boolean annotationsTruncated;
 		List<UsageMapEntry> usageMap;
+		boolean usageMapTruncated;
 		List<Integer> usePlaces;
 		Integer sourceLineResult;
 		NodeRef nodeAtPosition;

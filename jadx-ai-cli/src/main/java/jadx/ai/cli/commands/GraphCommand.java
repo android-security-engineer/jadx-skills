@@ -42,6 +42,22 @@ public class GraphCommand extends AbstractCommand {
 	@Option(names = {"--graph-format"}, description = "Graph serialization: json, mermaid, dot", defaultValue = "json")
 	protected String outputFormat;
 
+	@Option(names = {"--max-nodes"}, description = "Cap on graph node count (0 = no limit); an inheritance graph with no --class walks every class, so this bounds it", defaultValue = "5000")
+	protected int maxNodes = 5000;
+
+	@Override
+	protected void applyArgs(Map<String, Object> args) {
+		this.graphType = (String) args.getOrDefault("type", "call");
+		this.className = (String) args.get("class");
+		this.methodName = (String) args.get("method");
+		this.methodShortId = (String) args.get("methodShortId");
+		this.depth = ((Number) args.getOrDefault("depth", 3)).intValue();
+		this.outputFormat = (String) args.getOrDefault("format", "json");
+		if (args.containsKey("max-nodes") && args.get("max-nodes") != null) {
+			this.maxNodes = ((Number) args.get("max-nodes")).intValue();
+		}
+	}
+
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		if (className == null && !"inheritance".equals(graphType)) {
@@ -189,6 +205,9 @@ public class GraphCommand extends AbstractCommand {
 		graph.type = "inheritance";
 
 		Set<String> visited = new HashSet<>();
+		// nodeCount caps the graph at --max-nodes so an inheritance graph with no --class (which
+		// walks every declaring class in the APK) can't emit tens of thousands of nodes/edges.
+		int[] nodeCount = new int[]{0};
 
 		if (className != null) {
 			JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
@@ -196,12 +215,16 @@ public class GraphCommand extends AbstractCommand {
 				return JsonOutput.error("ClassNotFound", "Class not found: " + className);
 			}
 			graph.root = cls.getFullName();
-			collectInheritanceGraph(cls, depth, 0, visited, graph);
+			collectInheritanceGraph(cls, depth, 0, visited, graph, nodeCount);
 		} else {
 			graph.root = "all";
 			for (JavaClass cls : decompiler.getClasses()) {
+				if (maxNodes > 0 && nodeCount[0] >= maxNodes) {
+					graph.truncated = true;
+					break;
+				}
 				if (cls.getDeclaringClass() == null) {
-					collectInheritanceGraph(cls, depth, 0, visited, graph);
+					collectInheritanceGraph(cls, depth, 0, visited, graph, nodeCount);
 				}
 			}
 		}
@@ -210,11 +233,16 @@ public class GraphCommand extends AbstractCommand {
 	}
 
 	private void collectInheritanceGraph(JavaClass cls, int maxDepth, int currentDepth,
-			Set<String> visited, GraphData graph) {
+			Set<String> visited, GraphData graph, int[] nodeCount) {
+		if (maxNodes > 0 && nodeCount[0] >= maxNodes) {
+			graph.truncated = true;
+			return;
+		}
 		String name = cls.getFullName();
 		if (!visited.add(name)) {
 			return;
 		}
+		nodeCount[0]++;
 
 		GraphNode node = new GraphNode();
 		node.id = name;
@@ -241,16 +269,23 @@ public class GraphCommand extends AbstractCommand {
 		}
 
 		if (currentDepth < maxDepth) {
+			// Dedup implements edges by (source,target): the same interface implemented by a class
+			// reached via multiple paths would otherwise emit one edge per path.
+			Set<String> implSeen = new HashSet<>();
 			for (JavaClass inner : cls.getInnerClasses()) {
-				collectInheritanceGraph(inner, maxDepth, currentDepth + 1, visited, graph);
+				collectInheritanceGraph(inner, maxDepth, currentDepth + 1, visited, graph, nodeCount);
 			}
 			for (JavaNode useIn : cls.getUseIn()) {
 				if (useIn instanceof JavaClass) {
-					GraphEdge edge = new GraphEdge();
-					edge.source = ((JavaClass) useIn).getFullName();
-					edge.target = name;
-					edge.type = "implements";
-					graph.edges.add(edge);
+					String src = ((JavaClass) useIn).getFullName();
+					String key = src + "\0implements\0" + name;
+					if (implSeen.add(key)) {
+						GraphEdge edge = new GraphEdge();
+						edge.source = src;
+						edge.target = name;
+						edge.type = "implements";
+						graph.edges.add(edge);
+					}
 				}
 			}
 		}
@@ -357,6 +392,7 @@ public class GraphCommand extends AbstractCommand {
 		}
 		args.put("depth", depth);
 		args.put("format", outputFormat);
+		args.put("max-nodes", maxNodes);
 		return args;
 	}
 
@@ -365,6 +401,7 @@ public class GraphCommand extends AbstractCommand {
 		String root;
 		List<GraphNode> nodes = new ArrayList<>();
 		List<GraphEdge> edges = new ArrayList<>();
+		boolean truncated;
 	}
 
 	static class GraphNode {

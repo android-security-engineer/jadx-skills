@@ -159,4 +159,36 @@ class ErrorPathHardeningTest {
 					"unknown class must return ClassNotFound, not DecompileFailed: " + out.getErrorType());
 		}
 	}
+
+	@Test
+	void exportLimitCapsFilesListButExportsAllToDisk(@TempDir Path tmp) throws Exception {
+		// 17th audit dimension: --limit caps the JSON summary's files/failedClasses lists so a large
+		// APK (tens of thousands of classes) doesn't flood the response — but it must NOT reduce how
+		// many classes are actually exported to disk. small.apk exports >1 class; with limit=1 the
+		// summary's files list is capped to 1 (filesTruncated=true), yet every class is still written.
+		File apk = new File("../jadx-cli/src/test/resources/samples/small.apk");
+		assertTrue(apk.exists());
+		try (JadxDecompiler d = loadDecompiler(apk)) {
+			Map<String, Object> args = new HashMap<>();
+			args.put("format", "java");
+			args.put("output", tmp.toAbsolutePath().toString());
+			args.put("limit", 1);
+			Object result = CommandDispatch.run("export", args, d);
+			jadx.ai.cli.output.JsonOutput out = (jadx.ai.cli.output.JsonOutput) result;
+			assertTrue(out.isSuccess(), "export should succeed: " + GSON.toJson(out));
+			String json = GSON.toJson(out);
+			// The summary's files list is capped (filesTruncated=true) — the JSON stays small.
+			assertTrue(json.contains("\"filesTruncated\":true"),
+					"limit=1 must flag filesTruncated=true: " + json);
+			// But exportedCount (the true total written to disk) is NOT capped — every class exported.
+			// small.apk has >1 class, so exportedCount must be >1 even though files list has 1 entry.
+			assertTrue(json.contains("\"exportedCount\":"),
+					"summary must carry exportedCount: " + json);
+			int idx = json.indexOf("\"exportedCount\":");
+			int exportedCount = Integer.parseInt(json.substring(idx + 16).replaceAll("[^0-9].*", ""));
+			assertTrue(exportedCount > 1,
+					"limit caps the JSON list, NOT disk export — exportedCount must be the true total (>1): "
+							+ exportedCount + ": " + json);
+		}
+	}
 }

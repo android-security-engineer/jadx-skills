@@ -38,7 +38,8 @@ public class McpToolDefinitions {
 						"Decompile the single method matching this short id (e.g. onCreate(Landroid/os/Bundle;)V) to disambiguate overloads. "
 							+ "Takes precedence over `method` when both are set.", null),
 				optArg("withSmali", "boolean", "Include smali/disassembly output", false),
-				optArg("lineMap", "boolean", "Include source-to-bytecode line mapping", false)));
+				optArg("lineMap", "boolean", "Include source-to-bytecode line mapping", false),
+				optArg("max-chars", "integer", "Cap source/smali output length per string (chars); default 200000. Truncated output is flagged with `truncated:true`.", 200000)));
 
 		tools.add(tool("jadx_class_detail",
 				"Get detailed information about a class including fields, methods, and hierarchy",
@@ -46,7 +47,8 @@ public class McpToolDefinitions {
 				optArg("methodShortId", "string",
 						"Locate a method inside the class by its short id (e.g. onCreate(Landroid/os/Bundle;)V). "
 							+ "On a match the response carries foundMethod (className.shortId) and foundMethodShortId; "
-							+ "an unmatched short id returns a MethodNotFound error instead of the class dump.", null)));
+							+ "an unmatched short id returns a MethodNotFound error instead of the class dump.", null),
+				optArg("limit", "integer", "Maximum number of entries in dependencies/methods/fields/inner/inlined class lists (0 = no limit); capped lists carry <list>Truncated:true. totalDepsCount stays the true total.", 500)));
 
 		tools.add(tool("jadx_usage",
 				"Find where a class, method, or field is used in the codebase",
@@ -57,7 +59,8 @@ public class McpToolDefinitions {
 							+ "without it, method silently uses the first same-named overload and drops the rest. Takes precedence over method.", null),
 				optArg("field", "string", "Field name to search usage for", null),
 				optArg("type", "string", "Usage type: useIn, usedBy", "useIn"),
-				optArg("depth", "integer", "Traversal depth for usage chain", 1)));
+				optArg("depth", "integer", "Traversal depth for usage chain (>=2 enables recursive tree; the tree is de-duplicated and capped by limit)", 1),
+				optArg("limit", "integer", "Maximum number of refs/tree nodes returned (0 = no limit); capped results carry truncated:true", 200)));
 
 		tools.add(tool("jadx_list",
 				"List classes, packages, or methods in the APK",
@@ -66,7 +69,7 @@ public class McpToolDefinitions {
 				optArg("class", "string", "Class name (FQN) whose methods/fields to list — REQUIRED when type is methods or fields", null),
 				optArg("verbose", "boolean", "Show detailed package info (with type=packages)", false),
 				optArg("withInners", "boolean", "Include inner classes", false),
-				optArg("limit", "integer", "Maximum number of results", 100),
+				optArg("limit", "integer", "Maximum number of results (0 = no limit); capped results carry truncated:true and a true `count`", 500),
 				optArg("useIndex", "boolean",
 						"Answer `type=classes` from the on-disk symbol index (built by `index build`) without loading the decompiler. "
 							+ "Other list types ignore this and use the decompiler. Falls back to the decompiler when no valid index exists.", false)));
@@ -93,7 +96,8 @@ public class McpToolDefinitions {
 						"Pin a single method by short id (e.g. onCreate(Landroid/os/Bundle;)V) for the call graph "
 							+ "to disambiguate overloads. Takes precedence over `method`.", null),
 				optArg("depth", "integer", "Max traversal depth", 3),
-				optArg("format", "string", "Output format: json, mermaid, dot", "json")));
+				optArg("format", "string", "Output format: json, mermaid, dot", "json"),
+				optArg("max-nodes", "integer", "Cap on graph node count (0 = no limit). An inheritance graph with no `class` walks every class; this bounds it and sets truncated:true when hit.", 5000)));
 
 		tools.add(tool("jadx_cfg",
 				"Generate the control flow graph of a single method (basic blocks, edges, dominators)",
@@ -141,10 +145,12 @@ public class McpToolDefinitions {
 				optArg("insnOffset", "integer", "Instruction offset for insn-scoped comments (-1 = none)", -1)));
 
 		tools.add(tool("jadx_resources",
-				"List and read resources from the APK (manifest, layouts, strings, etc.)",
+				"List and read resources from the APK (manifest, layouts, strings, etc.). Returns {resources, count, truncated}; with --content each text resource carries content + contentTruncated.",
 				optArg("type", "string", "Resource type filter (e.g., xml, png, json)", null),
 				optArg("name", "string", "Resource name filter", null),
-				optArg("content", "boolean", "Include resource content in output", false)));
+				optArg("content", "boolean", "Include resource content in output (capped by max-chars)", false),
+				optArg("limit", "integer", "Maximum number of resources returned (0 = no limit); capped results carry truncated:true", 200),
+				optArg("max-chars", "integer", "Cap per-resource content length when content=true (chars); truncated content carries contentTruncated:true", 50000)));
 
 		tools.add(tool("jadx_line_map",
 				"Map between source line numbers and bytecode positions for a decompiled class",
@@ -156,7 +162,8 @@ public class McpToolDefinitions {
 				optArg("nodeAt", "integer", "Position to find node at", -1),
 				optArg("closestNode", "integer", "Position to find closest node", -1),
 				optArg("enclosingNode", "integer", "Position to find enclosing node", -1),
-				optArg("annotationAt", "integer", "Position to find annotation at", -1)));
+				optArg("annotationAt", "integer", "Position to find annotation at", -1),
+				optArg("limit", "integer", "Maximum number of entries per list (lineMap/annotations/usageMap) returned (0 = no limit); capped lists carry <list>Truncated:true", 1000)));
 
 		tools.add(tool("jadx_export",
 				"Export decompiled sources or resources to disk",
@@ -166,11 +173,13 @@ public class McpToolDefinitions {
 				optArg("format", "string", "Export format: java, gradle", "java"),
 				optArg("saveAll", "boolean", "Save all (sources + resources)", false),
 				optArg("saveSources", "boolean", "Save decompiled sources", false),
-				optArg("saveResources", "boolean", "Save resources", false)));
+				optArg("saveResources", "boolean", "Save resources", false),
+				optArg("limit", "integer", "Maximum number of files/failedClasses entries in the JSON summary (0 = no limit). Does NOT cap how many classes are written to disk — only the response payload size. exportedCount/errorCount stay true totals; capped lists carry filesTruncated/failedClassesTruncated:true.", 1000)));
 
 		tools.add(tool("jadx_package_detail",
 				"Get detailed information about a package including its classes",
-				arg("package", "string", "Package name", null)));
+				arg("package", "string", "Package name", null),
+				optArg("limit", "integer", "Maximum number of classes/sub-packages returned (0 = no limit); capped lists carry classesTruncated/subPackagesTruncated:true. classCount/classCountNoDup stay true totals.", 500)));
 
 		tools.add(tool("jadx_secrets_scan",
 				"Scan decompiled code and resources for hardcoded secrets (API keys, tokens, private keys, credentials)",

@@ -363,6 +363,7 @@ public final class CommandDispatch {
 		cmd.fieldName = (String) args.get("field");
 		cmd.queryType = (String) args.getOrDefault("type", "useIn");
 		cmd.depth = intArg(args, "depth", 1);
+		cmd.limit = intArg(args, "limit", 200);
 		return cmd.execute(decompiler);
 	}
 
@@ -375,7 +376,7 @@ public final class CommandDispatch {
 		cmd.withInners = bool(args, "withInners");
 		// Wire the MCP-declared `limit` (was a SILENT DROP: McpToolDefinitions declared limit=default 100
 		// but list() never read it, so an MCP client asking for 500 classes got the internal default).
-		cmd.limit = intArg(args, "limit", 0);
+		cmd.limit = intArg(args, "limit", 500);
 		// Wire --use-index through so daemon/MCP/server callers can reach the on-disk index fast-path
 		// (answer `list -t classes` from SymbolIndexStore without the decompiler). Was UNREACHABLE via
 		// non-CLI transports: CLI @Option existed but neither this args-map nor the MCP schema declared it.
@@ -387,6 +388,7 @@ public final class CommandDispatch {
 		ClassDetailCommand cmd = new ClassDetailCommand();
 		cmd.className = (String) args.get("class");
 		cmd.methodShortId = (String) args.get("methodShortId");
+		cmd.limit = intArg(args, "limit", 500);
 		return cmd.execute(decompiler);
 	}
 
@@ -397,6 +399,7 @@ public final class CommandDispatch {
 		cmd.methodShortId = (String) args.get("methodShortId");
 		cmd.withSmali = bool(args, "withSmali");
 		cmd.includeLineMap = bool(args, "lineMap");
+		cmd.maxChars = intArg(args, "max-chars", 200000);
 		return cmd.execute(decompiler);
 	}
 
@@ -432,6 +435,7 @@ public final class CommandDispatch {
 		cmd.saveAll = bool(args, "saveAll");
 		cmd.saveSources = bool(args, "saveSources");
 		cmd.saveResources = bool(args, "saveResources");
+		cmd.limit = intArg(args, "limit", 1000);
 		return cmd.execute(decompiler);
 	}
 
@@ -440,6 +444,8 @@ public final class CommandDispatch {
 		cmd.resourceType = (String) args.get("type");
 		cmd.nameFilter = (String) args.get("name");
 		cmd.includeContent = bool(args, "content");
+		cmd.limit = intArg(args, "limit", 200);
+		cmd.maxChars = intArg(args, "max-chars", 50000);
 		return cmd.execute(decompiler);
 	}
 
@@ -454,12 +460,14 @@ public final class CommandDispatch {
 		cmd.closestNodePos = intArg(args, "closestNode", -1);
 		cmd.enclosingNodePos = intArg(args, "enclosingNode", -1);
 		cmd.annotationAtPos = intArg(args, "annotationAt", -1);
+		cmd.limit = intArg(args, "limit", 1000);
 		return cmd.execute(decompiler);
 	}
 
 	private static Object packageDetail(Map<String, Object> args, JadxDecompiler decompiler) throws Exception {
 		PackageDetailCommand cmd = new PackageDetailCommand();
 		cmd.packageName = (String) args.get("package");
+		cmd.limit = intArg(args, "limit", 500);
 		return cmd.execute(decompiler);
 	}
 
@@ -471,6 +479,7 @@ public final class CommandDispatch {
 		cmd.methodShortId = (String) args.get("methodShortId");
 		cmd.depth = intArg(args, "depth", 3);
 		cmd.outputFormat = (String) args.getOrDefault("format", "json");
+		cmd.maxNodes = intArg(args, "max-nodes", 5000);
 		return cmd.execute(decompiler);
 	}
 

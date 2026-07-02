@@ -1,6 +1,7 @@
 package jadx.ai.cli.commands;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -33,6 +34,21 @@ public class DecompileCommand extends AbstractCommand {
 
 	@Option(names = { "--line-map" }, description = "Include decompiled-to-source line mapping")
 	protected boolean includeLineMap;
+
+	@Option(names = { "--max-chars" }, description = "Cap source/smali output length per string (chars)", defaultValue = "200000")
+	protected int maxChars = 200000;
+
+	@Override
+	protected void applyArgs(Map<String, Object> args) {
+		this.className = (String) args.get("class");
+		this.methodName = (String) args.get("method");
+		this.methodShortId = (String) args.get("methodShortId");
+		this.withSmali = Boolean.TRUE.equals(args.get("withSmali"));
+		this.includeLineMap = Boolean.TRUE.equals(args.get("lineMap"));
+		if (args.containsKey("max-chars") && args.get("max-chars") != null) {
+			this.maxChars = ((Number) args.get("max-chars")).intValue();
+		}
+	}
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
@@ -79,12 +95,16 @@ public class DecompileCommand extends AbstractCommand {
 	private Object decompileClass(JavaClass cls) {
 		DecompileResult result = new DecompileResult();
 		result.className = cls.getFullName();
-		result.sourceCode = cls.getCode();
+		String src = cls.getCode();
+		result.sourceCode = truncate(src, maxChars);
+		result.truncated = src != null && src.length() > maxChars;
 		if (includeLineMap) {
 			result.sourceLineMap = cls.getCodeInfo().getCodeMetadata().getLineMapping();
 		}
 		if (withSmali) {
-			result.smali = cls.getSmali();
+			String smali = cls.getSmali();
+			result.smali = truncate(smali, maxChars);
+			result.truncated = result.truncated || (smali != null && smali.length() > maxChars);
 		}
 		return JsonOutput.ok(result);
 	}
@@ -105,7 +125,9 @@ public class DecompileCommand extends AbstractCommand {
 			MethodResult mr = new MethodResult();
 			mr.methodName = m.getName();
 			mr.returnType = m.getReturnType().toString();
-			mr.sourceCode = m.getCodeStr();
+			String src = m.getCodeStr();
+			mr.sourceCode = truncate(src, maxChars);
+			mr.truncated = src != null && src.length() > maxChars;
 			methodResults.add(mr);
 		}
 
@@ -113,7 +135,9 @@ public class DecompileCommand extends AbstractCommand {
 		result.className = cls.getFullName();
 		result.methods = methodResults;
 		if (methods.size() == 1) {
-			result.sourceCode = methods.get(0).getCodeStr();
+			String src = methods.get(0).getCodeStr();
+			result.sourceCode = truncate(src, maxChars);
+			result.truncated = src != null && src.length() > maxChars;
 		}
 		return JsonOutput.ok(result);
 	}
@@ -143,13 +167,23 @@ public class DecompileCommand extends AbstractCommand {
 		mr.methodName = matched.getName();
 		mr.returnType = matched.getReturnType().toString();
 		mr.methodShortId = shortId;
-		mr.sourceCode = matched.getCodeStr();
+		String src = matched.getCodeStr();
+		mr.sourceCode = truncate(src, maxChars);
+		mr.truncated = src != null && src.length() > maxChars;
 		DecompileResult result = new DecompileResult();
 		result.className = cls.getFullName();
-		result.sourceCode = matched.getCodeStr();
+		result.sourceCode = truncate(src, maxChars);
+		result.truncated = src != null && src.length() > maxChars;
 		result.methods = new ArrayList<>();
 		result.methods.add(mr);
 		return JsonOutput.ok(result);
+	}
+
+	private static String truncate(String s, int max) {
+		if (s == null) {
+			return null;
+		}
+		return s.length() <= max ? s : s.substring(0, max) + "\n... [truncated]";
 	}
 
 	static class DecompileResult {
@@ -158,6 +192,7 @@ public class DecompileCommand extends AbstractCommand {
 		String smali;
 		List<MethodResult> methods;
 		Map<Integer, Integer> sourceLineMap;
+		boolean truncated;
 	}
 
 	static class MethodResult {
@@ -165,5 +200,22 @@ public class DecompileCommand extends AbstractCommand {
 		String methodShortId;
 		String returnType;
 		String sourceCode;
+		boolean truncated;
+	}
+
+	@Override
+	protected Map<String, Object> buildDaemonArgs() {
+		Map<String, Object> args = new HashMap<>();
+		args.put("class", className);
+		if (methodName != null) {
+			args.put("method", methodName);
+		}
+		if (methodShortId != null) {
+			args.put("methodShortId", methodShortId);
+		}
+		args.put("withSmali", withSmali);
+		args.put("lineMap", includeLineMap);
+		args.put("max-chars", maxChars);
+		return args;
 	}
 }
