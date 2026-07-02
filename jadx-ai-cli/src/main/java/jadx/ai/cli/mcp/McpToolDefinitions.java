@@ -83,7 +83,10 @@ public class McpToolDefinitions {
 				"Generate call graph, inheritance graph, or usage graph",
 				optArg("type", "string", "Graph type: call, inheritance, usage", "call"),
 				optArg("class", "string", "Target class name (required for call and usage graphs)", null),
-				optArg("method", "string", "Target method name (optional, for call graph)", null),
+				optArg("method", "string", "Target method name (optional, for call graph; matches ALL overloads of that name)", null),
+				optArg("methodShortId", "string",
+						"Pin a single method by short id (e.g. onCreate(Landroid/os/Bundle;)V) for the call graph "
+							+ "to disambiguate overloads. Takes precedence over `method`.", null),
 				optArg("depth", "integer", "Max traversal depth", 3),
 				optArg("format", "string", "Output format: json, mermaid, dot", "json")));
 

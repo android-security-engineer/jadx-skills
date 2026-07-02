@@ -17,6 +17,7 @@ import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
 import jadx.api.JavaMethod;
 import jadx.api.JavaNode;
+import jadx.core.dex.nodes.MethodNode;
 
 @Command(name = "graph", description = "Generate call graph, inheritance graph, or usage graph")
 public class GraphCommand extends AbstractCommand {
@@ -27,8 +28,13 @@ public class GraphCommand extends AbstractCommand {
 	@Option(names = {"-c", "--class"}, description = "Target class name (full name)")
 	protected String className;
 
-	@Option(names = {"-m", "--method"}, description = "Target method name (within class)")
+	@Option(names = {"-m", "--method"}, description = "Target method name (within class; matches ALL overloads of that name)")
 	protected String methodName;
+
+	@Option(names = {"--method-short-id"}, description =
+			"Pin a single method by its short id (e.g. 'onCreate(Landroid/os/Bundle;)V') for the call graph. "
+					+ "Disambiguates overloaded methods that share a name. Takes precedence over --method.")
+	protected String methodShortId;
 
 	@Option(names = {"-d", "--depth"}, description = "Max traversal depth", defaultValue = "3")
 	protected int depth;
@@ -60,20 +66,45 @@ public class GraphCommand extends AbstractCommand {
 			return JsonOutput.error("ClassNotFound", "Class not found: " + className);
 		}
 
+		// If a short id is given, pin the single matching method NOW (fail fast on miss) so the graph
+		// is rooted at exactly that overload, not every same-named method. Without this, --method
+		// matches by name and folds all overloads into one graph — their node ids would collide
+		// (clsName + "." + name is not unique across overloads) and the caller couldn't tell which
+		// overload's callees are which.
+		if (methodShortId != null && !methodShortId.isBlank()) {
+			String needle = methodShortId.trim();
+			boolean found = false;
+			for (JavaMethod m : cls.getMethods()) {
+				MethodNode mn = m.getMethodNode();
+				if (needle.equals(mn.getMethodInfo().getShortId())) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				return JsonOutput.error("MethodNotFound",
+						"No method with short id '" + needle + "' in class " + cls.getFullName()
+								+ ". Use `class-detail` to list method short ids first.");
+			}
+		}
+
 		GraphData graph = new GraphData();
 		graph.type = "call";
 		graph.root = cls.getFullName();
 
 		Set<String> visited = new HashSet<>();
-		collectCallGraph(cls, methodName, depth, 0, visited, graph);
+		collectCallGraph(cls, methodName, methodShortId, depth, 0, visited, graph);
 
 		return formatGraph(graph);
 	}
 
-	private void collectCallGraph(JavaClass cls, String targetMethod, int maxDepth, int currentDepth,
-			Set<String> visited, GraphData graph) {
+	private void collectCallGraph(JavaClass cls, String targetMethod, String targetShortId,
+			int maxDepth, int currentDepth, Set<String> visited, GraphData graph) {
 		String clsName = cls.getFullName();
-		if (currentDepth > maxDepth || !visited.add(clsName + "." + targetMethod)) {
+		// Visit key includes the short id when pinning a single overload, so two same-named overloads
+		// don't collapse onto each other's visit record.
+		String visitKey = clsName + "." + (targetShortId != null ? targetShortId : targetMethod);
+		if (currentDepth > maxDepth || !visited.add(visitKey)) {
 			return;
 		}
 
@@ -84,10 +115,18 @@ public class GraphCommand extends AbstractCommand {
 		graph.nodes.add(node);
 
 		for (JavaMethod m : cls.getMethods()) {
-			if (targetMethod != null && !m.getName().equals(targetMethod)) {
+			MethodNode mn = m.getMethodNode();
+			String sid = mn.getMethodInfo().getShortId();
+			if (targetShortId != null) {
+				// Pin a single overload by short id; skip every other method (incl. same-named overloads).
+				if (!sid.equals(targetShortId)) {
+					continue;
+				}
+			} else if (targetMethod != null && !m.getName().equals(targetMethod)) {
 				continue;
 			}
-			String methodId = clsName + "." + m.getName();
+			// Include the short id in the node id so same-named overloads don't collide in the graph.
+			String methodId = clsName + "." + sid;
 			GraphNode methodNode = new GraphNode();
 			methodNode.id = methodId;
 			methodNode.type = "method";
@@ -106,7 +145,9 @@ public class GraphCommand extends AbstractCommand {
 				if (used instanceof JavaMethod) {
 					JavaMethod usedMethod = (JavaMethod) used;
 					JavaClass parent = usedMethod.getDeclaringClass();
-					usedId = parent.getFullName() + "." + usedMethod.getName();
+					// Disambiguate overloaded callees by short id (same scheme as caller node ids).
+					String usedSid = usedMethod.getMethodNode().getMethodInfo().getShortId();
+					usedId = parent.getFullName() + "." + usedSid;
 					usedType = "method";
 				} else if (used instanceof JavaClass) {
 					usedId = ((JavaClass) used).getFullName();
@@ -123,7 +164,10 @@ public class GraphCommand extends AbstractCommand {
 
 				if (used instanceof JavaMethod && currentDepth < maxDepth) {
 					JavaMethod usedMethod = (JavaMethod) used;
-					collectCallGraph(usedMethod.getDeclaringClass(), usedMethod.getName(),
+					// Recurse following the callee by its OWN short id, so the next hop pins that specific
+					// overload in its declaring class (not every same-named method there either).
+					String calleeSid = usedMethod.getMethodNode().getMethodInfo().getShortId();
+					collectCallGraph(usedMethod.getDeclaringClass(), null, calleeSid,
 							maxDepth, currentDepth + 1, visited, graph);
 				}
 			}

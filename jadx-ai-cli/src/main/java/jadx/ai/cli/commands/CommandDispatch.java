@@ -462,6 +462,7 @@ public final class CommandDispatch {
 		cmd.graphType = (String) args.getOrDefault("type", "call");
 		cmd.className = (String) args.get("class");
 		cmd.methodName = (String) args.get("method");
+		cmd.methodShortId = (String) args.get("methodShortId");
 		cmd.depth = intArg(args, "depth", 3);
 		cmd.outputFormat = (String) args.getOrDefault("format", "json");
 		return cmd.execute(decompiler);
