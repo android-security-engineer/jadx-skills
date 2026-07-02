@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import jadx.ai.cli.JadxAICLI;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -28,6 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       name-only Pattern (dead on folded output) falsely flagged apps that HAD redacted.</li>
  *   <li>{@link DynamicLoadingScanCommand#INCLUDE_CODE} — CONTEXT_INCLUDE_CODE(=1) /
  *       CONTEXT_INCLUDE_CODE|CONTEXT_IGNORE_SECURITY(=3). Name-only → silent FN.</li>
+ *   <li>{@link RuntimeIntegrityScanCommand#SIGNATURE_VERIFY} — GET_SIGNATURES(=64) /
+ *       GET_SIGNING_CERTIFICATES(=134217728). Per batch-47 meta-lesson this is a DISTINCT code path
+ *       (request-intent) from {@code getSignatures()}/{@code packageInfo.signatures} (read): the
+ *       fixture's {@code sig()} calls {@code getPackageInfo("com.x", 64)} /
+ *       {@code getPackageInfo("com.y", 134217728)} with NO {@code .signatures} read, so the
+ *       surviving name/read arms miss it and only the new literal arm catches the request.</li>
  * </ul>
  *
  * <p>The fixture {@code fold-constants.dex} was built from real Java source compiled via
@@ -136,6 +143,44 @@ class FoldedConstantsScanTest {
 				"fixture must contain the combined folded form: " + decompiled);
 		assertTrue(matches(DynamicLoadingScanCommand.INCLUDE_CODE, decompiled),
 				"INCLUDE_CODE must match the combined createPackageContext(\"pkg2\", 3)");
+	}
+
+	// ---- RuntimeIntegrityScan.SIGNATURE_VERIFY (package-private Pattern, asserted directly) ----
+	// Batch-47 meta-lesson: the surviving name/read arms (getSignatures( / packageInfo.signatures)
+	// cover a DIFFERENT code path (signature READ) from the dead GET_SIGNATURES/
+	// GET_SIGNING_CERTIFICATES arms (signature REQUEST). The fixture's sig() requests certs via
+	// getPackageInfo("com.x", 64) / getPackageInfo("com.y", 134217728) with NO .signatures read,
+	// so only the new literal arm catches the request intent — a true FN, not a dead arm.
+
+	@Test
+	void runtimeIntegritySigVerifyCatchesFoldedGetSignaturesLiteral() {
+		// getPackageInfo("com.x", 64) — PackageManager.GET_SIGNATURES folded to 64.
+		assertTrue(decompiled.contains("getPackageInfo(\"com.x\", 64)"),
+				"fixture must contain the folded GET_SIGNATURES form: " + decompiled);
+		assertTrue(matches(RuntimeIntegrityScanCommand.SIGNATURE_VERIFY, decompiled),
+				"SIGNATURE_VERIFY must match the folded getPackageInfo(\"com.x\", 64)");
+	}
+
+	@Test
+	void runtimeIntegritySigVerifyCatchesFoldedGetSigningCertificatesLiteral() {
+		// getPackageInfo("com.y", 134217728) — GET_SIGNING_CERTIFICATES folded to 0x08000000.
+		assertTrue(decompiled.contains("getPackageInfo(\"com.y\", 134217728)"),
+				"fixture must contain the folded GET_SIGNING_CERTIFICATES form: " + decompiled);
+		assertTrue(matches(RuntimeIntegrityScanCommand.SIGNATURE_VERIFY, decompiled),
+				"SIGNATURE_VERIFY must match the folded getPackageInfo(\"com.y\", 134217728)");
+	}
+
+	@Test
+	void runtimeIntegritySigVerifyDoesNotRelyOnSignaturesReadArm() {
+		// The fixture deliberately does NOT read .signatures, so the surviving read arm
+		// (packageInfo\.signatures) must NOT be what matches — proving the literal arm is what
+		// carries the request-intent path. We assert .signatures is absent AND the Pattern still
+		// matches (via the literal arm), so coverage of the request path does not depend on the
+		// read arm. (If the literal arm were removed, this fixture would go from match → no-match.)
+		assertFalse(decompiled.contains(".signatures"),
+				"fixture must NOT read .signatures (else read-arm covers the path): " + decompiled);
+		assertTrue(matches(RuntimeIntegrityScanCommand.SIGNATURE_VERIFY, decompiled),
+				"SIGNATURE_VERIFY must still match via the literal arm without any .signatures read");
 	}
 
 	// ---- TapjackingScan FLAG_WINDOW_IS_OBSCURED (defence-present info-finding) ----

@@ -74,7 +74,15 @@ public class RuntimeIntegrityScanCommand extends AbstractCommand {
 	 * assert the modern form is not missed.
 	 */
 	static final Pattern SIGNATURE_VERIFY = Pattern.compile(
-			"getSignatures\\s*\\(|GET_SIGNATURES|packageInfo\\.signatures|"
+			// GET_SIGNATURES = 64, GET_SIGNING_CERTIFICATES = 134217728 (0x08000000) — both static final int,
+			// fold to literals. Verified via javac→d8→jadx: getPackageInfo("x", GET_SIGNATURES) ->
+			// getPackageInfo("x", 64); GET_SIGNING_CERTIFICATES -> 134217728. The name-only arms
+			// (GET_SIGNATURES / PackageManager.GET_SIGNING_CERTIFICATES / getPackageInfo.*GET_SIGNATURES)
+			// were dead on real decompiled output. getPackageInfo(...,64|134217728) is a DISTINCT code
+			// path from getSignatures()/packageInfo.signatures (request vs read) and doesn't depend on
+			// jadx's type-based variable renaming, so it catches the signature-request intent even when
+			// the .signatures read is on a differently-named variable.
+			"getSignatures\\s*\\(|getPackageInfo\\s*\\([^,]*,\\s*(?:64|134217728)\\b|GET_SIGNATURES|packageInfo\\.signatures|"
 					+ "PackageManager\\.GET_SIGNING_CERTIFICATES|"
 					+ "getPackageInfo.*GET_SIGNATURES|verifySignature|"
 					+ "Signature\\s*\\[\\s*\\]|toByteArray\\s*\\(\\)\\s*.*MessageDigest|"
