@@ -53,6 +53,30 @@ public class LineMapCommand extends AbstractCommand {
 	protected int limit = 1000;
 
 	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.lineMap(): class, annotations/usageMap(bool), usePlaces,
+		// sourceLine/nodeAt/closestNode/enclosingNode/annotationAt(int, default -1), limit. Without this
+		// override the CLI→daemon path drops --class (required) and every positional query; daemon-side
+		// execute() runs className=null → ClassNotFound, masking the real transport param-drop.
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		if (className != null) {
+			args.put("class", className);
+		}
+		args.put("annotations", includeAnnotations);
+		args.put("usageMap", includeUsageMap);
+		if (usePlacesNode != null) {
+			args.put("usePlaces", usePlacesNode);
+		}
+		args.put("sourceLine", sourceLine);
+		args.put("nodeAt", nodeAtPos);
+		args.put("closestNode", closestNodePos);
+		args.put("enclosingNode", enclosingNodePos);
+		args.put("annotationAt", annotationAtPos);
+		args.put("limit", limit);
+		return args;
+	}
+
+	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
 		if (cls == null) {

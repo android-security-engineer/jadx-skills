@@ -42,6 +42,31 @@ public class ExportCommand extends AbstractCommand {
 	protected int limit = 1000;
 
 	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.export(): output(String→File), package, class, format,
+		// saveAll/saveSources/saveResources(bool), limit. Without this override the CLI→daemon path
+		// drops --output (required) and all filters; daemon-side execute() hits outputDir=null and NPEs
+		// before producing structured JSON. output is sent as a path String (matches dispatch's
+		// `new File((String)args.get("output"))`), not the File object.
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		if (outputDir != null) {
+			args.put("output", outputDir.getAbsolutePath());
+		}
+		if (packageFilter != null) {
+			args.put("package", packageFilter);
+		}
+		if (classFilter != null) {
+			args.put("class", classFilter);
+		}
+		args.put("format", exportFormat);
+		args.put("saveAll", saveAll);
+		args.put("saveSources", saveSources);
+		args.put("saveResources", saveResources);
+		args.put("limit", limit);
+		return args;
+	}
+
+	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		if (!outputDir.exists() && !outputDir.mkdirs()) {
 			return JsonOutput.error("OutputError",

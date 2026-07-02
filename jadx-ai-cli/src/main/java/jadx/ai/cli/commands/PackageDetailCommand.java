@@ -22,6 +22,21 @@ public class PackageDetailCommand extends AbstractCommand {
 	protected int limit = 500;
 
 	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.packageDetail(): args.get("package") + intArg("limit",500).
+		// Without this override the CLI→daemon path inherits AbstractCommand's empty map, dropping the
+		// --package arg entirely. Since --package is required, daemon-side execute() would then run
+		// against packageName=null, yielding an empty/wrong result instead of the intended detail — a
+		// silent failure (no error, just wrong data) indistinguishable from "package has no classes".
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		if (packageName != null) {
+			args.put("package", packageName);
+		}
+		args.put("limit", limit);
+		return args;
+	}
+
+	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		JavaPackage targetPkg = null;
 		for (JavaPackage pkg : decompiler.getPackages()) {

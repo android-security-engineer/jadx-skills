@@ -350,6 +350,15 @@ public abstract class AbstractCommand implements Runnable {
 		}
 
 		protected String getDaemonCommandName() {
+			// Prefer the picocli @Command(name=...) value: it is the kebab-case name CommandDispatch's
+			// KNOWN_COMMANDS set and case-switch use (e.g. "package-detail", "line-map"). The old
+			// class-name derivation produced camelCase ("packageDetail") which isKnown() rejected ->
+			// "Unknown command" for every multi-word command in daemon mode. Falls back to the
+			// derived name only if no @Command annotation is present (e.g. abstract bases).
+			picocli.CommandLine.Command cmd = getClass().getAnnotation(picocli.CommandLine.Command.class);
+			if (cmd != null && cmd.name() != null && !cmd.name().isEmpty()) {
+				return cmd.name();
+			}
 			String name = getClass().getSimpleName();
 			name = name.replace("Command", "");
 			return Character.toLowerCase(name.charAt(0)) + name.substring(1);

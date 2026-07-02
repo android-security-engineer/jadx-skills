@@ -27,6 +27,23 @@ public class ClassDetailCommand extends AbstractCommand {
 	protected int limit = 500;
 
 	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.classDetail(): args.get("class") + args.get("methodShortId")
+		// + intArg("limit",500). Without this override the CLI→daemon path drops --class (required)
+		// and --method-short-id; daemon-side execute() then runs className=null → ClassNotFound, which
+		// looks like a real "missing class" error rather than a transport param-drop bug.
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		if (className != null) {
+			args.put("class", className);
+		}
+		if (methodShortId != null) {
+			args.put("methodShortId", methodShortId);
+		}
+		args.put("limit", limit);
+		return args;
+	}
+
+	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
 		if (cls == null) {
