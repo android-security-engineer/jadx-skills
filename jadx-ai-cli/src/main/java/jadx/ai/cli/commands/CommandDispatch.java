@@ -342,6 +342,11 @@ public final class CommandDispatch {
 		cmd.packageFilter = (String) args.get("package");
 		cmd.resourceTypeFilter = (String) args.get("resourceType");
 		cmd.maxResourceSizeKB = intArg(args, "maxSize", 512);
+		// Wire --use-index through so daemon/MCP/server callers can reach the on-disk index fast-path
+		// (answer class/method/field/string searches from SymbolIndexStore without the decompiler).
+		// Was UNREACHABLE via non-CLI transports: CLI @Option existed but neither this args-map nor the
+		// MCP schema declared it, so a whole capability was CLI-only by accident.
+		cmd.useIndex = bool(args, "useIndex");
 		return cmd.execute(decompiler);
 	}
 
@@ -365,6 +370,10 @@ public final class CommandDispatch {
 		// Wire the MCP-declared `limit` (was a SILENT DROP: McpToolDefinitions declared limit=default 100
 		// but list() never read it, so an MCP client asking for 500 classes got the internal default).
 		cmd.limit = intArg(args, "limit", 0);
+		// Wire --use-index through so daemon/MCP/server callers can reach the on-disk index fast-path
+		// (answer `list -t classes` from SymbolIndexStore without the decompiler). Was UNREACHABLE via
+		// non-CLI transports: CLI @Option existed but neither this args-map nor the MCP schema declared it.
+		cmd.useIndex = bool(args, "useIndex");
 		return cmd.execute(decompiler);
 	}
 

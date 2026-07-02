@@ -68,12 +68,18 @@ public class ListCommand extends AbstractCommand {
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
-		if (decompiler == null) {
-			// Index fast-path: a valid index is present and the list type is index-serviceable.
+		// Index fast-path: serve `list -t classes` from the on-disk symbol index without touching the
+		// decompiler model. NB: gated on canUseIndex() (NOT `decompiler == null`) so the fast-path is
+		// reachable from ALL transports. The CLI path passes decompiler=null via requiresDecompiler()=
+		// false; but daemon/MCP/server (CommandDispatch.run) pass a live, already-loaded decompiler and
+		// bypass AbstractCommand.run() entirely — so the old `decompiler == null` guard meant the index
+		// fast-path was CLI-ONLY by accident. canUseIndex() already checks useIndex + valid index +
+		// listType==classes, so this is safe regardless of whether decompiler is null or live.
+		if (canUseIndex()) {
 			return listClassesViaIndex();
 		}
 		// Warm the index whenever the decompiler had to load with --use-index, so later opens reuse it.
-		if (useIndex && inputFile != null) {
+		if (useIndex && inputFile != null && decompiler != null) {
 			autoBuildIndex(decompiler);
 		}
 		switch (listType.toLowerCase()) {

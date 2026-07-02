@@ -114,13 +114,20 @@ public class SearchCommand extends AbstractCommand {
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
-		if (decompiler == null) {
-			// Index fast-path: requiresDecompiler() returned false because a valid index is present.
+		// Index fast-path: serve indexable search types (class/method/field/string) from the on-disk
+		// symbol index without touching the decompiler model. NB: gated on canUseIndex() (NOT
+		// `decompiler == null`) so the fast-path is reachable from ALL transports. The CLI path passes
+		// decompiler=null via requiresDecompiler()=false; but daemon/MCP/server (CommandDispatch.run)
+		// pass a live, already-loaded decompiler and bypass AbstractCommand.run() entirely — so the old
+		// `decompiler == null` guard meant the index fast-path was CLI-ONLY by accident.
+		if (canUseIndex()) {
 			return searchViaIndex();
 		}
 		// Auto-build on miss: when the caller asked for --use-index but none was usable, the decompiler
 		// loaded this once — persist the index now so every later open answers from disk with no load.
-		if (useIndex && inputFile != null && isIndexableType()) {
+		// Guard decompiler != null for the dispatch path where it is theoretically possible (today
+		// unreachable because dispatch always passes a live decompiler, but defensive).
+		if (useIndex && inputFile != null && isIndexableType() && decompiler != null) {
 			autoBuildIndex(decompiler);
 		}
 		switch (searchType.toLowerCase()) {

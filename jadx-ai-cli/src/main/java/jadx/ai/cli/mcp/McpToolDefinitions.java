@@ -24,7 +24,11 @@ public class McpToolDefinitions {
 				optArg("package", "string", "Filter results by package name", null),
 				optArg("resourceType", "string", "Filter resources by type", null),
 				optArg("maxSize", "integer", "Max resource size in KB", 512),
-			optArg("searchParent", "boolean", "Also search parent classes for matching members", false)));
+			optArg("searchParent", "boolean", "Also search parent classes for matching members", false),
+			optArg("useIndex", "boolean",
+					"Answer from the on-disk symbol index (built by `index build`) without loading the decompiler. "
+						+ "Applies to type=class/method/field/string only; other types ignore this and use the decompiler. "
+						+ "Falls back to the decompiler when no valid index exists.", false)));
 
 		tools.add(tool("jadx_decompile",
 				"Decompile a class or method to Java source code",
@@ -47,10 +51,13 @@ public class McpToolDefinitions {
 
 		tools.add(tool("jadx_list",
 				"List classes, packages, or methods in the APK",
-				optArg("type", "string", "List type: class, package, method", "class"),
+				optArg("type", "string", "List type: classes, packages, methods, fields", "classes"),
 				optArg("package", "string", "Filter by package name", null),
 				optArg("withInners", "boolean", "Include inner classes", false),
-				optArg("limit", "integer", "Maximum number of results", 100)));
+				optArg("limit", "integer", "Maximum number of results", 100),
+				optArg("useIndex", "boolean",
+						"Answer `type=classes` from the on-disk symbol index (built by `index build`) without loading the decompiler. "
+							+ "Other list types ignore this and use the decompiler. Falls back to the decompiler when no valid index exists.", false)));
 
 		tools.add(tool("jadx_info",
 				"Get APK/DEX file information including package name, permissions, and class count"));
