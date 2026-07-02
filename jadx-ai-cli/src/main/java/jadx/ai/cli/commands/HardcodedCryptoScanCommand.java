@@ -184,6 +184,23 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 	static final Pattern CRYPTO_KEY_SINK = Pattern.compile(
 			"SecretKeySpec\\s*\\(|Cipher\\.getInstance|\\.init\\s*\\(|Mac\\.getInstance|KeyGenerator");
 	/**
+	 * A {@code static final byte[]} field initialized with an array literal of ≥9 byte constants — jadx's
+	 * decompiled form of a hardcoded key written as a field initializer
+	 * ({@code static final byte[] KEY_BYTES = {65, 66, ..., 80};}). jadx does NOT inline a
+	 * {@code static final byte[]} field into its use sites (it keeps the field declaration with the
+	 * {@code {}} body), so the local-variable forms {@link #HARDCODED_KEY_BYTES}
+	 * ({@code byte[]\s*\{}) and {@link #SIZED_KEY_ARRAY_DECL} ({@code new byte[16]}) BOTH miss it — a
+	 * silent FN on a high-severity hardcoded key. Captures the field name (group 1) so the cross-line
+	 * block can verify the field actually FLOWS to a {@link #CRYPTO_KEY_SINK} (SecretKeySpec/init/Mac),
+	 * not an unrelated large byte-array constant like an AES S-box lookup table ({@code SBOX = {0x63,...}})
+	 * that happens to live in the same crypto class — the variable-name binding is what prevents that
+	 * FP-amplifier. The ≥9-element floor ({@code {8,}} = 8 comma repeats) excludes small lookup tables
+	 * ({@code {1,2,3}}). Package-private for testing (26th audit dimension).
+	 */
+	static final Pattern FIELD_BYTE_ARRAY_LITERAL = Pattern.compile(
+			"byte\\[\\]\\s*(\\w+)\\s*=\\s*\\{\\s*(?:0x[0-9a-fA-F]+|\\(byte\\)\\s*0x[0-9a-fA-F]+|\\d{1,3})"
+					+ "\\s*(?:,\\s*(?:0x[0-9a-fA-F]+|\\(byte\\)\\s*0x[0-9a-fA-F]+|\\d{1,3})\\s*){8,}");
+	/**
 	 * Hardcoded GCM nonce. The inline {@code GCMParameterSpec(bits, "...")} arm allows an optional
 	 * {@code (} after the comma: when the nonce is assembled via StringBuilder.append(...).append(...)
 	 * (a common obfuscation idiom), javac/d8 constant-folds the chain and jadx emits
@@ -329,6 +346,40 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 									+ "secure key derivation"));
 					highSeverityCount++;
 					hasHardcodedKey = true;
+				}
+			}
+
+			// Field-initializer byte-array literal (26th audit dimension): a key written as
+			// `static final byte[] KEY_BYTES = {65, 66, ..., 80}; ... new SecretKeySpec(KEY_BYTES, "AES")`.
+			// jadx does NOT inline a static final byte[] field (it keeps the declaration with the {} body),
+			// so HARDCODED_KEY_BYTES (byte[]\s*{ — requires byte[] adjacent to {, but here NAME = is between)
+			// and SIZED_KEY_ARRAY_DECL (new byte[16] — but here it's a {} literal, not a sized alloc) BOTH
+			// miss it — a silent FN. Recover by matching the field initializer and BINDING the captured
+			// field name to a crypto-key sink call (SecretKeySpec(NAME, / .init(..., NAME) / Mac): the
+			// binding is what distinguishes a key from an unrelated large byte[] constant in the same
+			// crypto class (an AES S-box lookup table SBOX = {0x63,...} does NOT flow to SecretKeySpec).
+			// ONE/class. (26th audit dimension.)
+			if (findings.size() < limit
+					&& !reportedKinds.contains("hardcoded_key_bytes")
+					&& !reportedKinds.contains("hardcoded_symmetric_key")
+					&& CRYPTO_KEY_SINK.matcher(code).find()) {
+				java.util.regex.Matcher fam = FIELD_BYTE_ARRAY_LITERAL.matcher(code);
+				while (fam.find()) {
+					String fieldName = fam.group(1);
+					// Does this field FLOW to a crypto-key sink? Bind by the captured field name so an
+					// unrelated large byte[] (S-box) in the same class does not fire.
+					java.util.regex.Pattern fieldToSink = java.util.regex.Pattern.compile(
+							"(?:SecretKeySpec\\s*\\([^)]*\\b|\\.init\\s*\\([^)]*\\b|Mac\\s*\\([^)]*\\b)"
+									+ java.util.regex.Pattern.quote(fieldName) + "\\b");
+					if (fieldToSink.matcher(code).find()) {
+						findings.add(finding("hardcoded_key_bytes", "high", fullName, 0,
+								"Hardcoded key material in a byte[] field initializer (≥9 byte constants) "
+										+ "flowing to a crypto sink — extractable from decompiled code; use "
+										+ "Android Keystore or secure key derivation"));
+						highSeverityCount++;
+						hasHardcodedKey = true;
+						break; // ONE/class
+					}
 				}
 			}
 		}

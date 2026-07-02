@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Guards the 19th–22nd & 25th audit dimensions: detector patterns must match jadx-decompiled Java
+ * Guards the 19th–22nd, 25th & 26th audit dimensions: detector patterns must match jadx-decompiled Java
  * forms, not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
  * <ol>
  *   <li><b>constant folding</b> (19th) — a {@code static final String} like {@code Intent.ACTION_VIEW}
@@ -44,6 +44,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       elsewhere in the class. Fixed by scoping the inline arm to one {@code verify(...)} body
  *       ({@code [^{}]*?}, no brace crossing) AND adding a separate {@code lambda$m$N{ return true; }}
  *       arm gated by a {@code hostnameVerifier(} installer call.</li>
+ *   <li><b>static field initializer</b> (26th) — jadx does NOT inline a {@code static final byte[]}
+ *       field into its use sites (it keeps {@code static final byte[] KEY_BYTES = {65,...,80};} with the
+ *       {@code {}} body). The local-variable arms ({@code byte[]\s*\{} requires {@code byte[]} adjacent
+ *       to {@code {}, but {@code NAME =} sits between; {@code new byte[16]} is a sized alloc, not a
+ *       {@code {}} literal) BOTH miss the field-initializer form — a silent FN on a high-severity key.
+ *       Recovered by matching the field initializer (capturing the field name) and BINDING the name to
+ *       a crypto-key sink ({@code SecretKeySpec(NAME,}), so an unrelated large byte[] (an AES S-box
+ *       lookup table) in the same crypto class does not fire (FP-amplifier guard).</li>
  * </ol>
  *
  * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
@@ -610,6 +618,96 @@ class JadxFormMismatchTest {
 		}
 		assertEquals(0, stores,
 				"a runtime-filled read buffer must have ZERO literal stores — so the AND must not fire (FP guard)");
+	}
+
+	// ---- HardcodedCryptoScanCommand: field-initializer byte[] literal (26th dim: static field init) ----
+	// jadx does NOT inline a `static final byte[]` field into its use sites — it keeps the declaration
+	// `static final byte[] KEY_BYTES = {65, 66, ..., 80};` with the {} body. The local-variable arms
+	// (HARDCODED_KEY_BYTES's `byte[]\s*{` requires byte[] adjacent to {, but NAME = sits between;
+	// SIZED_KEY_ARRAY_DECL's `new byte[16]` is a sized alloc, not a {} literal) BOTH miss it — a silent
+	// FN. Recovered by matching the field initializer (capturing the field name) and BINDING the name to
+	// a crypto-key sink so an unrelated large byte[] (an AES S-box lookup table) in the same class does
+	// not fire (FP-amplifier guard). Verified via javac->d8->jadx probe (HcFieldProbe).
+
+	private static final Pattern FIELD_BYTE_ARRAY_LITERAL = HardcodedCryptoScanCommand.FIELD_BYTE_ARRAY_LITERAL;
+
+	@Test
+	void fieldByteArrayLiteralMatchesKeyFieldInitializer() {
+		// Real jadx form (HcFieldProbe): `static final byte[] KEY_BYTES = {65, 66, ..., 80};` (16 elements).
+		// The old local-variable arms missed this (NAME = between byte[] and {). Captures the field name.
+		String decompiled = "static final byte[] KEY_BYTES = {65, 66, 67, 68, 69, 70, 71, 72, "
+				+ "73, 74, 75, 76, 77, 78, 79, 80};";
+		java.util.regex.Matcher m = FIELD_BYTE_ARRAY_LITERAL.matcher(decompiled);
+		assertTrue(m.find(), "a ≥9-element byte[] field initializer must match (was a silent FN)");
+		assertEquals("KEY_BYTES", m.group(1), "the field name is captured for sink binding");
+	}
+
+	@Test
+	void fieldByteArrayLiteralMatchesNonKeyishName() {
+		// P0-2 generalized blind spot: a key in a field whose name is NOT key-ish (`data`). The pattern
+		// is name-agnostic (captures any \w+ name); the key-vs-Sbox distinction is the SINK BINDING, not
+		// the field name. So `data` still matches the initializer pattern.
+		String decompiled = "static final byte[] data = {65, 66, 67, 68, 69, 70, 71, 72, "
+				+ "73, 74, 75, 76, 77, 78, 79, 80};";
+		java.util.regex.Matcher m = FIELD_BYTE_ARRAY_LITERAL.matcher(decompiled);
+		assertTrue(m.find(), "a ≥9-element byte[] field with a non-key-ish name must still match");
+		assertEquals("data", m.group(1));
+	}
+
+	@Test
+	void fieldByteArrayLiteralRejectsSmallLookupTable() {
+		// FP guard: a small byte[] lookup table ({1,2,3}) must NOT match — the ≥9-element floor
+		// ({8,} = 8 comma repeats) excludes small constants.
+		assertFalse(FIELD_BYTE_ARRAY_LITERAL.matcher("byte[] lookup = {1, 2, 3};").find(),
+				"a 3-element lookup table must NOT match (too small to be a key)");
+		assertFalse(FIELD_BYTE_ARRAY_LITERAL.matcher("byte[] small = {1, 2, 3, 4, 5, 6, 7, 8};").find(),
+				"an 8-element array (7 commas) must NOT match (below the ≥9 floor)");
+	}
+
+	@Test
+	void fieldByteArrayLiteralRejectsSizedAllocWithoutBody() {
+		// A sized `new byte[16]` allocation has no {} body — must NOT match (that's SIZED_KEY_ARRAY_DECL's
+		// job, handled by the 21st-dim cross-line block).
+		assertFalse(FIELD_BYTE_ARRAY_LITERAL.matcher("byte[] buf = new byte[16];").find(),
+				"a sized alloc without a {} body must NOT match the field-literal pattern");
+	}
+
+	@Test
+	void fieldKeyFlowsToCryptoSinkFiresAndSBoxDoesNot() {
+		// The cross-line binding: a byte[] field literal FLOWING to SecretKeySpec(NAME, fires;
+		// an AES S-box lookup table (same class, same crypto sink Cipher.getInstance) that does NOT
+		// flow to SecretKeySpec must NOT fire — the variable-name binding is the FP-amplifier guard.
+		// (Simulates the execute() cross-line block's fieldToSink check.)
+		String keyClass = "static final byte[] KEY_BYTES = {65, 66, 67, 68, 69, 70, 71, 72, "
+				+ "73, 74, 75, 76, 77, 78, 79, 80};\n"
+				+ "    public void enc() throws Exception {\n"
+				+ "        Cipher c = Cipher.getInstance(\"AES\");\n"
+				+ "        c.init(1, new SecretKeySpec(KEY_BYTES, \"AES\"));\n"
+				+ "    }";
+		String sboxClass = "static final byte[] SBOX = {0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, "
+				+ "0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76, 0xca};\n"
+				+ "    public int sub(int x) { return SBOX[x] & 0xff; }\n"
+				+ "    public byte[] enc(byte[] d) throws Exception {\n"
+				+ "        return Cipher.getInstance(\"AES\").doFinal(d);\n"
+				+ "    }";
+		assertTrue(fieldFlowsToSink(keyClass), "KEY_BYTES flowing to SecretKeySpec must fire");
+		assertFalse(fieldFlowsToSink(sboxClass),
+				"an S-box lookup table NOT flowing to SecretKeySpec must NOT fire (FP-amplifier guard)");
+	}
+
+	/** Mirrors the execute() cross-line block's field-name→sink binding check. */
+	private boolean fieldFlowsToSink(String code) {
+		java.util.regex.Matcher fam = FIELD_BYTE_ARRAY_LITERAL.matcher(code);
+		while (fam.find()) {
+			String fieldName = fam.group(1);
+			java.util.regex.Pattern fieldToSink = java.util.regex.Pattern.compile(
+					"(?:SecretKeySpec\\s*\\([^)]*\\b|\\.init\\s*\\([^)]*\\b|Mac\\s*\\([^)]*\\b)"
+							+ java.util.regex.Pattern.quote(fieldName) + "\\b");
+			if (fieldToSink.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// ---- SourceQualityReportCommand.CATCH_ALL: jadx renames catch variables (22nd dim) ----
