@@ -59,26 +59,45 @@ public class InsecureFileIoScanCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum number of findings", defaultValue = "200")
 	protected int limit = 200;
 
-	/** Gate: only scan classes with file I/O markers. */
-	private static final Pattern FILE_MARKER = Pattern.compile(
+	/**
+	 * Gate: only scan classes with file I/O markers. Kept in sync with the WORLD_READABLE/WORLD_WRITABLE
+	 * detectors — every world-readable/writable signal token must appear here or a class exercising only
+	 * that signal is skipped at the gate and the finding is silently dropped. The gate used to omit
+	 * {@code setReadable}/{@code setWritable}/{@code chmod}/{@code getSharedPreferences}/{@code getDir}, so
+	 * a class that ONLY widens a file via {@code File.setReadable(true, false)} (no FileOutputStream) — or
+	 * only sets a world-readable SharedPreferences mode — was skipped entirely and the high-severity
+	 * world-readable/writable finding never fired. {@code setReadable}/{@code setWritable}/{@code chmod} have
+	 * NO fallback in any other scanner, so this was a true uncovered FN. {@code getSharedPreferences(...,1)}
+	 * was incidentally caught by {@code storage-scan}, but widening the gate lets this scanner report it as
+	 * the more specific {@code world_readable_file} kind. (29th audit dimension — gate-too-narrow FN.)
+	 * Package-private so a test can assert the gate covers the chmod/setReadable tokens.
+	 */
+	static final Pattern FILE_MARKER = Pattern.compile(
 			"FileOutputStream|FileInputStream|openFileOutput|openFileInput|"
 					+ "MODE_WORLD|createTempFile|FileProvider|"
 					+ "writeFile|writeBytes|BufferedWriter|FileWriter|"
-					+ "getFilesDir|getCacheDir|getDir");
+					+ "getFilesDir|getCacheDir|getDir|"
+					+ "setReadable|setWritable|chmod|getSharedPreferences");
 
 	// MODE_WORLD_READABLE = 1, MODE_WORLD_WRITEABLE = 2 (both `static final int`, folded to literals
 	// by javac/d8, so jadx emits `openFileOutput("f", 1)` and the identifier NEVER appears). The old
 	// identifier-only `MODE_WORLD_READABLE` arm was dead code. The literal arms match the mode arg of
 	// openFileOutput / getSharedPreferences / getDir — mode 1 (READABLE), 3 (READABLE|WRITABLE). The
-	// setReadable(true,false) / chmod 644 arms stay (non-folded). Package-private for testing.
+	// setReadable(true,false) / chmod 644 arms stay (non-folded). The chmod arms match BOTH the
+	// string-concat form `exec("chmod 664 " + path)` (`chmod\s+664`) AND the array form
+	// `new ProcessBuilder("chmod", "664", ...)` (`"chmod"\s*,\s*"664"` — jadx decompiles a String[] arg
+	// list as comma-separated quoted literals, so `chmod\s+664`'s space requirement misses it).
+	// Package-private for testing.
 	static final Pattern WORLD_READABLE = Pattern.compile(
 			"openFileOutput\\s*\\([^,]*,\\s*(?:1|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:1|3)\\b|getDir\\s*\\([^,]*,\\s*(?:1|3)\\b|"
-					+ "MODE_WORLD_READABLE|setReadable\\s*\\(\\s*true\\s*,\\s*false|chmod\\s+644|chmod\\s+664");
+					+ "MODE_WORLD_READABLE|setReadable\\s*\\(\\s*true\\s*,\\s*false|chmod\\s+644|chmod\\s+664|"
+					+ "\"chmod\"\\s*,\\s*\"6(?:44|64)\"");
 	// MODE_WORLD_WRITEABLE = 2; mode 2 (WRITABLE), 3 (READABLE|WRITABLE), 6 (WRITABLE|PRIVATE bit? —
 	// actually MODE_WORLD_WRITEABLE|MODE_PRIVATE=2|0=2; the |3| case is shared with READABLE above).
 	static final Pattern WORLD_WRITABLE = Pattern.compile(
 			"openFileOutput\\s*\\([^,]*,\\s*(?:2|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:2|3)\\b|getDir\\s*\\([^,]*,\\s*(?:2|3)\\b|"
-					+ "MODE_WORLD_WRITEABLE|setWritable\\s*\\(\\s*true\\s*,\\s*false|chmod\\s+666|chmod\\s+646");
+					+ "MODE_WORLD_WRITEABLE|setWritable\\s*\\(\\s*true\\s*,\\s*false|chmod\\s+666|chmod\\s+646|"
+					+ "\"chmod\"\\s*,\\s*\"6(?:66|46)\"");
 	/**
 	 * Sensitive data written to an unencrypted file. Was a FALSE-POSITIVE AMPLIFIER: the bare
 	 * substring {@code key} matched {@code pref_key_cache.bin}, {@code auth} matched

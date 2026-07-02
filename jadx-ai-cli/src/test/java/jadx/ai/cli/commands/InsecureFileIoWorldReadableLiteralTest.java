@@ -96,4 +96,50 @@ class InsecureFileIoWorldReadableLiteralTest {
 		assertTrue(READABLE.matcher("file.setReadable(true, false);").find(),
 				"the setReadable(true, false) arm must still fire (non-folded)");
 	}
+
+	// --- chmod array form + gate coverage (29th audit dimension) ---
+
+	@Test
+	void chmodArrayFormFires() {
+		// Real jadx form (IoChmodArr probe): `new ProcessBuilder("chmod", "664", path).start()` — jadx
+		// decompiles a String[] arg list as comma-separated quoted literals `"chmod", "664"`. The old
+		// `chmod\s+664` arm (space requirement) missed the array form — a silent FN. The array arm
+		// `"chmod"\s*,\s*"6(?:44|64)"` catches it.
+		assertTrue(READABLE.matcher("new ProcessBuilder(\"chmod\", \"664\", path).start();").find(),
+				"the chmod array form \"chmod\", \"664\" must fire (was a silent FN: space arm missed it)");
+		assertTrue(WRITABLE.matcher("new ProcessBuilder(\"chmod\", \"666\", path).start();").find(),
+				"the chmod array form \"chmod\", \"666\" (world-writable) must fire");
+	}
+
+	@Test
+	void chmodStringConcatFormStillFires() {
+		// Regression guard: the string-concat form `exec("chmod 664 " + path)` (`chmod\s+664`) still fires.
+		assertTrue(READABLE.matcher("Runtime.getRuntime().exec(\"chmod 664 \" + path);").find(),
+				"the chmod string-concat form must still fire");
+	}
+
+	@Test
+	void chmodArrayRejectsNonPermissionArg() {
+		// FP guard: a ProcessBuilder whose args are not a chmod permission ("chmod", "list") must NOT fire.
+		assertFalse(READABLE.matcher("new ProcessBuilder(\"chmod\", \"list\", path).start();").find(),
+				"a non-permission chmod array arg must NOT fire the readable rule");
+	}
+
+	private static final java.util.regex.Pattern GATE = InsecureFileIoScanCommand.FILE_MARKER;
+
+	@Test
+	void gateAdmitsSetReadableAndChmodOnlyClass() {
+		// The old FILE_MARKER gate omitted setReadable/setWritable/chmod/getSharedPreferences, so a class
+		// that ONLY widens a file via File.setReadable (no FileOutputStream) was skipped at the gate — the
+		// high-severity world-readable/writable finding never fired, with NO fallback in any other scanner.
+		// The widened gate now admits these tokens. (29th audit dim — gate-too-narrow FN.)
+		assertTrue(GATE.matcher("file.setReadable(true, false);").find(),
+				"the gate must admit a setReadable-only class (was skipped → silent FN)");
+		assertTrue(GATE.matcher("file.setWritable(true, false);").find(),
+				"the gate must admit a setWritable-only class");
+		assertTrue(GATE.matcher("Runtime.getRuntime().exec(\"chmod 664 \" + path);").find(),
+				"the gate must admit a chmod-only class");
+		assertTrue(GATE.matcher("getSharedPreferences(\"p\", 1).edit();").find(),
+				"the gate must admit a getSharedPreferences-only class");
+	}
 }
