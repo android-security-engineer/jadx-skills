@@ -39,7 +39,11 @@ public class McpToolDefinitions {
 
 		tools.add(tool("jadx_class_detail",
 				"Get detailed information about a class including fields, methods, and hierarchy",
-				arg("class", "string", "Full class name", null)));
+				arg("class", "string", "Full class name", null),
+				optArg("methodShortId", "string",
+						"Locate a method inside the class by its short id (e.g. onCreate(Landroid/os/Bundle;)V). "
+							+ "On a match the response carries foundMethod (className.shortId) and foundMethodShortId; "
+							+ "an unmatched short id returns a MethodNotFound error instead of the class dump.", null)));
 
 		tools.add(tool("jadx_usage",
 				"Find where a class, method, or field is used in the codebase",

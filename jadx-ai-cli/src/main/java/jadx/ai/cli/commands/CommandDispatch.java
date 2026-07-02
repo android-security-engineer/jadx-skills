@@ -380,6 +380,7 @@ public final class CommandDispatch {
 	private static Object classDetail(Map<String, Object> args, JadxDecompiler decompiler) throws Exception {
 		ClassDetailCommand cmd = new ClassDetailCommand();
 		cmd.className = (String) args.get("class");
+		cmd.methodShortId = (String) args.get("methodShortId");
 		return cmd.execute(decompiler);
 	}
 

@@ -12,6 +12,7 @@ import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
 import jadx.api.JavaField;
 import jadx.api.JavaMethod;
+import jadx.core.dex.nodes.MethodNode;
 
 @Command(name = "class-detail", description = "Get detailed class structure (inheritance, inner classes, access flags, method signatures)")
 public class ClassDetailCommand extends AbstractCommand {
@@ -109,6 +110,34 @@ public class ClassDetailCommand extends AbstractCommand {
 		}
 		detail.isNoCode = cls.isNoCode();
 
+		// Resolve `--method-short-id` (e.g. 'onCreate(Landroid/os/Bundle;)V') to the matching method
+		// inside this class. jadx's MethodInfo.getShortId() produces exactly this `name(argtypes)rettype`
+		// form (TypeGen.signature), so a direct string match is correct. Before this the @Option was a
+		// dead placeholder — declared but never read, and `foundMethod` was an unassigned output slot:
+		// an Agent passing --method-short-id got a normal class dump with no indication the option was
+		// silently ignored. Now an unmatched short id is an explicit error; a match fills foundMethod.
+		if (methodShortId != null && !methodShortId.isBlank()) {
+			String needle = methodShortId.trim();
+			String matchedFullId = null;
+			String matchedShortId = null;
+			for (JavaMethod m : cls.getMethods()) {
+				MethodNode mn = m.getMethodNode();
+				String sid = mn.getMethodInfo().getShortId();
+				if (needle.equals(sid)) {
+					matchedFullId = mn.getMethodInfo().getFullId();
+					matchedShortId = sid;
+					break;
+				}
+			}
+			if (matchedFullId == null) {
+				return JsonOutput.error("MethodNotFound",
+						"No method with short id '" + needle + "' in class " + cls.getFullName()
+								+ ". Use `decompile --method` or list the class methods first.");
+			}
+			detail.foundMethod = matchedFullId;
+			detail.foundMethodShortId = matchedShortId;
+		}
+
 		return JsonOutput.ok(detail);
 	}
 
@@ -133,6 +162,7 @@ public class ClassDetailCommand extends AbstractCommand {
 		boolean isNoCode;
 		String javaPackage;
 		String foundMethod;
+		String foundMethodShortId;
 	}
 
 	static class MethodDetail {
