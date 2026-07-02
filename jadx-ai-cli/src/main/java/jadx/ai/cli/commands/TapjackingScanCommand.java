@@ -85,7 +85,12 @@ public class TapjackingScanCommand extends AbstractCommand {
 					"screen_capture", "low",
 					"Screen-capture/recording capability (MediaProjection) — verify the recorded content and user consent"),
 			new Rule(Pattern.compile(
-					"setFilterTouchesWhenObscured\\s*\\(|filterTouchesWhenObscured|FLAG_WINDOW_IS_OBSCURED|onFilterTouchEventForSecurity\\s*\\("),
+					// FLAG_WINDOW_IS_OBSCURED = 1 (static final int, folds to literal). Verified via
+					// javac→d8→jadx: (e.getFlags() & FLAG_WINDOW_IS_OBSCURED) != 0 -> (getFlags() & 1) != 0.
+					// The identifier arm was dead on real decompiled output, so this "defence present"
+					// info-finding missed apps that DO check obscured touches via the flag-bits path.
+					// Anchor the literal to getFlags()&1 to avoid matching a bare 1.
+					"setFilterTouchesWhenObscured\\s*\\(|filterTouchesWhenObscured|getFlags\\s*\\(\\s*\\)\\s*&\\s*1\\b|FLAG_WINDOW_IS_OBSCURED|onFilterTouchEventForSecurity\\s*\\("),
 					"touch_obscure_protection", "info",
 					"Tapjacking defence present: obscured-touch filtering"),
 			new Rule(Pattern.compile(

@@ -137,5 +137,44 @@ class FoldedConstantsScanTest {
 		assertTrue(matches(DynamicLoadingScanCommand.INCLUDE_CODE, decompiled),
 				"INCLUDE_CODE must match the combined createPackageContext(\"pkg2\", 3)");
 	}
+
+	// ---- TapjackingScan FLAG_WINDOW_IS_OBSCURED (defence-present info-finding) ----
+	// Separate fixture: the obscured-touch check uses MotionEvent, unrelated to the storage/notification
+	// fixture above. Verified form: (motionEvent.getFlags() & 1) != 0 — FLAG_WINDOW_IS_OBSCURED folded
+	// to 1, no setFilterTouchesWhenObscured call, so only the new getFlags()&1 arm catches it.
+
+	private static String tapjackingDecompiled;
+
+	@BeforeAll
+	static void setupTapjacking() throws Exception {
+		File tapDex = new File("src/test/resources/samples/tapjacking-flag.dex");
+		assertTrue(tapDex.exists(), "tapjacking fixture missing: " + tapDex.getAbsolutePath());
+		jadx.api.JadxArgs args = new jadx.api.JadxArgs();
+		args.setInputFile(tapDex);
+		jadx.api.JadxDecompiler d = new jadx.api.JadxDecompiler(args);
+		d.load();
+		try {
+			tapjackingDecompiled = d.getClasses().iterator().next().getCode();
+		} finally {
+			d.close();
+		}
+		assertTrue(tapjackingDecompiled != null && !tapjackingDecompiled.isBlank());
+	}
+
+	@Test
+	void tapjackingObscuredTouchDefenceCatchesFoldedFlagBitsCheck() {
+		// The fixture decompiles to `return (motionEvent.getFlags() & 1) != 0;` — a defence-present
+		// check via FLAG_WINDOW_IS_OBSCURED (=1) bits. Before the fix, no arm matched this form
+		// (setFilterTouchesWhenObscured absent, FLAG_WINDOW_IS_OBSCURED identifier absent) → the
+		// touch_obscure_protection info-finding was missed, mislabelling a defended app as undefended.
+		assertTrue(tapjackingDecompiled.contains("getFlags() & 1"),
+				"fixture must contain the folded getFlags()&1 check: " + tapjackingDecompiled);
+		// End-to-end: run tapjacking-scan and assert the touch_obscure_protection finding surfaces
+		// (the Rule is encapsulated in a private list, so verify via the scan's JSON output).
+		String out = runScan("tapjacking-scan", "src/test/resources/samples/tapjacking-flag.dex");
+		assertTrue(out.contains("\"success\": true"), "scan should succeed: " + out);
+		assertTrue(out.contains("\"touch_obscure_protection\""),
+				"touch_obscure_protection finding must surface on the folded getFlags()&1 form: " + out);
+	}
 }
 
