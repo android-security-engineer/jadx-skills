@@ -119,8 +119,17 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 	private static final Pattern TRUST_ALL = Pattern.compile(
 			"TrustAllManager|TrustAllTrustManager|checkServerTrusted\\s*\\(\\s*[^)]*\\)\\s*\\{\\s*\\}|"
 					+ "checkServerTrusted\\s*\\(\\s*[^)]*\\)\\s*\\{\\s*//\\s*trust\\s+all");
-	private static final Pattern LOW_TIMEOUT = Pattern.compile(
-			"connectTimeout\\s*\\(\\s*[0-9]+\\s*,|readTimeout\\s*\\(\\s*[0-9]+\\s*,|"
+	/**
+	 * A suspiciously low connect/read timeout — often a sign of fragile retry/timeout logic that
+	 * aborts before a slow MITM proxy can intercept, or of a hardcoded value no one tuned. jadx
+	 * promotes an {@code int} literal passed to a {@code long} parameter (OkHttp's
+	 * {@code connectTimeout(long, TimeUnit)}) to {@code 5L} — the {@code L} suffix breaks a bare
+	 * {@code [0-9]+} before the comma, so the pattern allows an optional {@code L}. The single-arg
+	 * {@code setConnectTimeout(int)} form stays {@code 5000} (no suffix). Package-private for
+	 * testing (19th audit dimension: jadx form mismatch).
+	 */
+	static final Pattern LOW_TIMEOUT = Pattern.compile(
+			"connectTimeout\\s*\\(\\s*[0-9]+L?\\s*,|readTimeout\\s*\\(\\s*[0-9]+L?\\s*,|"
 					+ "setConnectTimeout\\s*\\(\\s*[0-9]+\\)|setReadTimeout\\s*\\(\\s*[0-9]+\\)");
 
 	private static final class Rule {

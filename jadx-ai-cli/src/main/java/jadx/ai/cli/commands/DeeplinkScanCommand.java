@@ -97,11 +97,44 @@ public class DeeplinkScanCommand extends AbstractCommand {
 
 	// --- Code patterns ---
 
-	private static final Pattern DEEPLINK_MARKER = Pattern.compile(
-			"Intent\\.parseUri|ACTION_VIEW|Intent\\.ACTION_VIEW|deeplink|deep_link|deepLink");
+	/**
+	 * Gate: only scan a class that touches deep-link artifacts. Must include the FOLDED literal
+	 * forms — jadx folds {@code Intent.ACTION_VIEW} (compile-time String constant) to
+	 * {@code "android.intent.action.VIEW"}, so the identifier arms {@code ACTION_VIEW}/
+	 * {@code Intent\.ACTION_VIEW} alone miss every real decompiled handler. {@code Uri\.parse} is
+	 * added because a class that parses a Uri and inspects its scheme/host (the routing pattern)
+	 * may carry none of the intent-identifier markers once ACTION_VIEW is folded. The precise
+	 * findings are still gated by the per-rule patterns; this is only the class entry filter.
+	 * Package-private for testing (19th audit dimension).
+	 */
+	static final Pattern DEEPLINK_MARKER = Pattern.compile(
+			"Intent\\.parseUri|ACTION_VIEW|Intent\\.ACTION_VIEW|android\\.intent\\.action\\.VIEW|"
+					+ "Uri\\.parse|deeplink|deep_link|deepLink");
 	private static final Pattern INTENT_PARSE_URI = Pattern.compile("Intent\\.parseUri\\s*\\(");
-	private static final Pattern CODE_ACTION_VIEW = Pattern.compile("ACTION_VIEW|Intent\\.ACTION_VIEW");
-	private static final Pattern URI_PARSE = Pattern.compile("Uri\\.parse\\s*\\(");
+	/**
+	 * ACTION_VIEW handling in code. jadx folds the compile-time {@code Intent.ACTION_VIEW} String
+	 * constant into its literal value {@code "android.intent.action.VIEW"}, so a source that wrote
+	 * {@code equals(Intent.ACTION_VIEW)} decompiles to {@code equals("android.intent.action.VIEW")}
+	 * — the {@code ACTION_VIEW} identifier vanishes. Both forms must match. Package-private for
+	 * testing (19th audit dimension: jadx form mismatch).
+	 */
+	static final Pattern CODE_ACTION_VIEW = Pattern.compile(
+			"ACTION_VIEW|Intent\\.ACTION_VIEW|android\\.intent\\.action\\.VIEW");
+	static final Pattern URI_PARSE = Pattern.compile("Uri\\.parse\\s*\\(");
+	/**
+	 * A Uri component getter — the real jadx-decompiled form of "inspect the parsed URI's parts".
+	 * jadx renames local variables (so {@code String scheme = u.getScheme()} becomes
+	 * {@code uri.getScheme();}) and SPLITS the chain across lines: {@code Uri u = Uri.parse(x);}
+	 * on one line, {@code u.getScheme();} on the next. A same-line "Uri.parse + contains('scheme')"
+	 * check therefore never fires. Matching the getter method name directly (case-insensitive, to
+	 * also catch {@code getScheme}/{@code getHost}/{@code getPath}/{@code getPathSegment}) is
+	 * form-stable. Used at CLASS scope (combined with {@link #URI_PARSE}) per the 19th-dimension
+	 * lesson that class-level AND is immune to jadx's per-line reshuffling. Package-private for
+	 * testing.
+	 */
+	static final Pattern URI_SCHEME_GETTER = Pattern.compile(
+			"\\bget(?:Scheme|Host|Path|PathSegment|Authority|Fragment|Query)\\s*\\(",
+			Pattern.CASE_INSENSITIVE);
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -179,6 +212,15 @@ public class DeeplinkScanCommand extends AbstractCommand {
 			boolean reportedActionView = false;
 			boolean reportedUriParse = false;
 
+			// Class-level preconditions for the uri_parse_deeplink finding. jadx folds the
+			// Intent.ACTION_VIEW constant to its literal and SPLITS `Uri u = Uri.parse(x); u.getScheme();`
+			// across two lines (renaming `u` to `uri`), so the old same-line check
+			// (Uri.parse on a line that also contains "scheme"/"host"/"path") never fired on real
+			// decompiled code. The form-stable signal is: the class parses a Uri AND reads a component
+			// of it — checked at class scope, immune to jadx's per-line reshuffling (19th dimension).
+			boolean classHasUriParse = URI_PARSE.matcher(code).find();
+			boolean classHasSchemeGetter = URI_SCHEME_GETTER.matcher(code).find();
+
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
@@ -199,8 +241,10 @@ public class DeeplinkScanCommand extends AbstractCommand {
 					continue;
 				}
 
-				if (!reportedUriParse && URI_PARSE.matcher(line).find()
-						&& (line.contains("scheme") || line.contains("host") || line.contains("path"))) {
+				// Report on the Uri.parse(...) line (the routing decision site); the getter-side
+				// evidence is the class-level classHasSchemeGetter precondition.
+				if (!reportedUriParse && classHasUriParse && classHasSchemeGetter
+						&& URI_PARSE.matcher(line).find()) {
 					hasDeepLinks = true;
 					findings.add(codeFinding("uri_parse_deeplink", fullName, i + 1, null, null, null,
 							"Uri.parse() with scheme/host/path inspection — deep-link routing logic; verify the parsed URI is validated before use"));

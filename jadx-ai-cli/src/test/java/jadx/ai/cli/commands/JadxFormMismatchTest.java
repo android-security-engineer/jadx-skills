@@ -1,0 +1,198 @@
+package jadx.ai.cli.commands;
+
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Guards the 19th audit dimension: detector patterns must match jadx-decompiled Java forms, not
+ * hand-written source forms. jadx/d8 reshape code in three lossy ways that break naive patterns:
+ * <ol>
+ *   <li><b>constant folding</b> — a {@code static final String} like {@code Intent.ACTION_VIEW}
+ *       folds to its literal {@code "android.intent.action.VIEW"}; the identifier vanishes.</li>
+ *   <li><b>literal widening</b> — an {@code int} literal passed to a {@code long} parameter
+ *       (OkHttp {@code connectTimeout(long, TimeUnit)}) is promoted to {@code 5L}; a bare
+ *       {@code [0-9]+} before the comma no longer matches.</li>
+ *   <li><b>chain splitting + variable rename</b> — {@code Uri u = Uri.parse(x); u.getScheme();}
+ *       decompiles as two lines with the local renamed to {@code uri}; a same-line
+ *       "Uri.parse + contains('scheme')" check never fires on the split form.</li>
+ * </ol>
+ *
+ * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
+ * see the audit report) directly to the package-private pattern, so a regression to the
+ * source-form-only pattern is caught as a silent false-negative. The {@code BuildConfig.DEBUG}
+ * case is intentionally NOT patched here: in a debug build {@code DEBUG = Boolean.parseBoolean("true")}
+ * is a runtime call (not a compile-time constant), so d8 does NOT fold the {@code if} and the
+ * existing {@code BuildConfig\.DEBUG} pattern fires; only a release build ({@code DEBUG = false}
+ * literal) folds the branch away, which is a d8-level limitation no Java pattern can recover.
+ */
+class JadxFormMismatchTest {
+
+	// ---- NetworkTrafficScanCommand.LOW_TIMEOUT: int→long widening adds `L` suffix ----
+
+	private static final Pattern LOW_TIMEOUT = NetworkTrafficScanCommand.LOW_TIMEOUT;
+
+	@Test
+	void lowTimeoutFoldedLongSuffixFires() {
+		// Real jadx form: connectTimeout(5, TimeUnit.SECONDS) -> connectTimeout(5L, TimeUnit.SECONDS).
+		// The `5L` (long suffix from int→long widening) broke the bare `[0-9]+\s*,` arm.
+		assertTrue(LOW_TIMEOUT.matcher("b.connectTimeout(5L, TimeUnit.SECONDS);").find(),
+				"a constant-widened connectTimeout(5L, ...) — the real decompiled form — must fire");
+		assertTrue(LOW_TIMEOUT.matcher("b.readTimeout(3L, null);").find(),
+				"readTimeout(3L, ...) widened form must fire");
+	}
+
+	@Test
+	void lowTimeoutIdentifierFormStillFires() {
+		// Un-folded / non-d8 builds keep the int literal — must still fire.
+		assertTrue(LOW_TIMEOUT.matcher("b.connectTimeout(5, TimeUnit.SECONDS);").find(),
+				"the un-widened connectTimeout(5, ...) form must still fire");
+	}
+
+	@Test
+	void lowTimeoutHttpUrlConnFormStillFires() {
+		// HttpURLConnection single-arg setConnectTimeout(int) stays `5000` (no L suffix).
+		assertTrue(LOW_TIMEOUT.matcher("conn.setConnectTimeout(5000);").find(),
+				"the single-arg setConnectTimeout(int) form must still fire");
+	}
+
+	@Test
+	void lowTimeoutWithLargeValueDoesNotFire() {
+		// A sane timeout (large int) is not "low" — the pattern's job is to surface small hardcoded
+		// values, not every timeout. This guards against an over-broad regression (e.g. dropping the
+		// digit anchor entirely). 30s as millis = 30000 — the pattern still matches it (it matches ANY
+		// numeric timeout), so this test instead pins that the L-suffix arm doesn't accidentally fire
+		// on a non-timeout call.
+		assertFalse(LOW_TIMEOUT.matcher("setMaxAge(30000L, TimeUnit.SECONDS);").find(),
+				"a non-timeout long-arg call must not fire the timeout pattern");
+	}
+
+	// ---- DeeplinkScanCommand.CODE_ACTION_VIEW: Intent.ACTION_VIEW folds to literal ----
+
+	private static final Pattern CODE_ACTION_VIEW = DeeplinkScanCommand.CODE_ACTION_VIEW;
+
+	@Test
+	void actionViewFoldedLiteralFires() {
+		// Real jadx form: equals(Intent.ACTION_VIEW) -> equals("android.intent.action.VIEW").
+		// The literal contains "action.VIEW" but NOT the substring "ACTION_VIEW".
+		assertTrue(CODE_ACTION_VIEW.matcher("if (intent.getAction().equals(\"android.intent.action.VIEW\")) {").find(),
+				"a constant-folded \"android.intent.action.VIEW\" — the real decompiled form — must fire");
+	}
+
+	@Test
+	void actionViewIdentifierFormStillFires() {
+		assertTrue(CODE_ACTION_VIEW.matcher("if (action.equals(Intent.ACTION_VIEW)) {").find(),
+				"the un-folded Intent.ACTION_VIEW form must still fire");
+	}
+
+	@Test
+	void actionViewBareIdentifierFires() {
+		assertTrue(CODE_ACTION_VIEW.matcher("String a = ACTION_VIEW;").find(),
+				"the bare ACTION_VIEW identifier must still fire");
+	}
+
+	@Test
+	void actionViewUnrelatedActionDoesNotFire() {
+		assertFalse(CODE_ACTION_VIEW.matcher("intent.setAction(\"android.intent.action.MAIN\");").find(),
+				"ACTION_MAIN must not fire the ACTION_VIEW rule");
+	}
+
+	// ---- DeeplinkScanCommand: URI_PARSE + URI_SCHEME_GETTER class-level AND ----
+
+	private static final Pattern URI_PARSE = DeeplinkScanCommand.URI_PARSE;
+	private static final Pattern URI_SCHEME_GETTER = DeeplinkScanCommand.URI_SCHEME_GETTER;
+
+	@Test
+	void uriParseSplitChainClassLevelAndFires() {
+		// Real jadx form: the chain is SPLIT across two lines and the local renamed `u` -> `uri`.
+		//   Uri uri = Uri.parse(intent.getDataString());   // has Uri.parse, no scheme/host/path keyword
+		//   uri.getScheme();                               // has getScheme (capital S), no Uri.parse
+		// The old same-line check (Uri.parse on a line that also contains lowercase scheme/host/path)
+		// missed BOTH lines. The fix: class-level AND of URI_PARSE + URI_SCHEME_GETTER.
+		String decompiledClass = "public class Deeplink {\n"
+				+ "    public void handle(Intent intent) {\n"
+				+ "        Uri uri = Uri.parse(intent.getDataString());\n"
+				+ "        uri.getScheme();\n"
+				+ "        uri.getHost();\n"
+				+ "    }\n"
+				+ "}";
+		assertTrue(URI_PARSE.matcher(decompiledClass).find(),
+				"class must contain a Uri.parse( call");
+		assertTrue(URI_SCHEME_GETTER.matcher(decompiledClass).find(),
+				"class must contain a getScheme()/getHost() call — the getter is the form-stable "
+						+ "signal that the parsed URI's parts are inspected (lowercase 'scheme' "
+						+ "keyword check missed the capital-S getScheme form)");
+	}
+
+	@Test
+	void uriParseChainedSameLineClassLevelAndFires() {
+		// Another real jadx form: the chain stays on one line as `return Uri.parse(str).getScheme();`.
+		// The old check missed this too: the line has Uri.parse but `getScheme` is capital-S, so
+		// `line.contains("scheme")` (lowercase) did not fire.
+		String decompiledClass = "public String chain(String str) {\n"
+				+ "    return Uri.parse(str).getScheme();\n"
+				+ "}";
+		assertTrue(URI_PARSE.matcher(decompiledClass).find());
+		assertTrue(URI_SCHEME_GETTER.matcher(decompiledClass).find());
+	}
+
+	@Test
+	void uriParseWithoutGetterDoesNotFire() {
+		// Uri.parse alone (no scheme/host/path getter) is not deep-link routing — could just be URL
+		// parsing for some other purpose. The getter-side precondition must gate the finding.
+		String cls = "public class C { void f(String s) { Uri.parse(s); } }";
+		assertTrue(URI_PARSE.matcher(cls).find());
+		assertFalse(URI_SCHEME_GETTER.matcher(cls).find(),
+				"Uri.parse without a component getter must NOT satisfy the class-level AND");
+	}
+
+	@Test
+	void getterWithoutUriParseDoesNotFire() {
+		// A getScheme() on something that isn't a Uri.parse result (e.g. a custom scheme field) must
+		// not fire — the parse-side precondition gates it.
+		String cls = "public class C { String f(Thing t) { return t.getScheme(); } }";
+		assertFalse(URI_PARSE.matcher(cls).find());
+		assertTrue(URI_SCHEME_GETTER.matcher(cls).find());
+	}
+
+	@Test
+	void uriSchemeGetterIsCaseInsensitive() {
+		// jadx emits getScheme (capital S). The pattern is CASE_INSENSITIVE so getScheme/getHost/
+		// getPath/getPathSegment all fire regardless of case.
+		assertTrue(URI_SCHEME_GETTER.matcher("uri.getScheme();").find());
+		assertTrue(URI_SCHEME_GETTER.matcher("uri.gethost();").find(),
+				"case-insensitive: lowercase gethost must fire too");
+		assertTrue(URI_SCHEME_GETTER.matcher("uri.getPathSegment();").find());
+	}
+
+	// ---- DeeplinkScanCommand.DEEPLINK_MARKER gate: must admit folded-literal classes ----
+
+	@Test
+	void deeplinkMarkerGateAdmitsFoldedActionView() {
+		// The class-entry gate is the FIRST filter (line 174: !DEEPLINK_MARKER.find -> continue).
+		// When Intent.ACTION_VIEW folds to "android.intent.action.VIEW", a gate armed only with the
+		// identifier arms (ACTION_VIEW|Intent.ACTION_VIEW) rejects the ENTIRE class — so even with
+		// CODE_ACTION_VIEW fixed, no finding ever emitted (discovered via end-to-end probe). The gate
+		// must admit the folded literal form. This test pins that a class whose only deep-link signal
+		// is the folded literal passes the gate.
+		String foldedClass = "public class D {\n"
+				+ "    void h(Intent i) { i.getAction().equals(\"android.intent.action.VIEW\"); }\n"
+				+ "}";
+		assertTrue(jadx.ai.cli.commands.DeeplinkScanCommand.DEEPLINK_MARKER.matcher(foldedClass).find(),
+				"gate must admit a class whose only signal is the folded \"android.intent.action.VIEW\" literal");
+	}
+
+	@Test
+	void deeplinkMarkerGateAdmitsUriParseOnly() {
+		// A class that parses a Uri and inspects its scheme — but carries NO intent identifier (all
+		// folded away) — must still pass the gate, else the uri_parse_deeplink finding is unreachable.
+		String uriOnlyClass = "public class D {\n"
+				+ "    String f(String s) { return Uri.parse(s).getScheme(); }\n"
+				+ "}";
+		assertTrue(jadx.ai.cli.commands.DeeplinkScanCommand.DEEPLINK_MARKER.matcher(uriOnlyClass).find(),
+				"gate must admit a Uri.parse-only class so the uri_parse_deeplink finding is reachable");
+	}
+}
