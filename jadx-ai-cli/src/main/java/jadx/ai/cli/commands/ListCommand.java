@@ -237,6 +237,26 @@ public class ListCommand extends AbstractCommand {
 		return new ArrayList<>(results.subList(0, limit));
 	}
 
+	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.list()'s args.get("type"/"package"/"class"/"verbose"/
+		// "withInners"/"limit"/"useIndex") and jadx_list's optArgs, else CLI→daemon loses them
+		// (notably `class`, which makes type=methods|fields return MissingClass).
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		args.put("type", listType);
+		if (packageName != null) {
+			args.put("package", packageName);
+		}
+		if (className != null) {
+			args.put("class", className);
+		}
+		args.put("verbose", verbose);
+		args.put("withInners", withInners);
+		args.put("limit", limit);
+		args.put("useIndex", useIndex);
+		return args;
+	}
+
 	static class ClassInfo {
 		String fullName;
 		String simpleName;

@@ -102,8 +102,13 @@ public final class CommandDispatch {
 				return comment(args, decompiler);
 			case "cfg":
 				return cfg(args, decompiler);
-			case "signature":
-				return new SignatureCommand().execute(decompiler);
+			case "signature": {
+				// --no-verify is read here (not via applyArgs) so it is reachable from
+				// daemon/MCP/server, not just CLI. buildDaemonArgs puts "skipVerify".
+				SignatureCommand sig = new SignatureCommand();
+				sig.skipVerify = bool(args, "skipVerify");
+				return sig.execute(decompiler);
+			}
 			case "script":
 				return script(args, decompiler);
 			case "secrets-scan":

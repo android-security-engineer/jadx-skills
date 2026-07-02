@@ -63,6 +63,8 @@ public class McpToolDefinitions {
 				"List classes, packages, or methods in the APK",
 				optArg("type", "string", "List type: classes, packages, methods, fields", "classes"),
 				optArg("package", "string", "Filter by package name", null),
+				optArg("class", "string", "Class name (FQN) whose methods/fields to list — REQUIRED when type is methods or fields", null),
+				optArg("verbose", "boolean", "Show detailed package info (with type=packages)", false),
 				optArg("withInners", "boolean", "Include inner classes", false),
 				optArg("limit", "integer", "Maximum number of results", 100),
 				optArg("useIndex", "boolean",
@@ -101,7 +103,8 @@ public class McpToolDefinitions {
 				optArg("format", "string", "Serialization: dot, text", "dot")));
 
 		tools.add(tool("jadx_signature",
-				"Verify the APK signing scheme (v1/v2/v3/v3.1 via apksig) and list signer certificate details, digests, and any verification errors/warnings"));
+				"Verify the APK signing scheme (v1/v2/v3/v3.1 via apksig) and list signer certificate details, digests, and any verification errors/warnings",
+				optArg("skipVerify", "boolean", "Skip signature verification, only show certificates (mirrors CLI --no-verify)", false)));
 
 		tools.add(tool("jadx_reload",
 				"Reload/recompile/unload class code in the live decompiler (invalidates cached decompiled output — use after rename to refresh a class)",
