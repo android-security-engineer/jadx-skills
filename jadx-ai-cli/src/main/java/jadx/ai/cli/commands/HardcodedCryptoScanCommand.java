@@ -130,19 +130,23 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			// — an EXTRA paren around the folded literal. Without `\(?` this high-severity rule missed the
 			// most common key-obfuscation trick. Verified via javac→d8→jadx.
 			"SecretKeySpec\\s*\\(\\s*\\(?\\s*(\"[^\"]+\"|new\\s+byte)|"
-					+ "AES_KEY\\s*=\\s*\"[^\"]+\"|"
-					+ "SECRET_KEY\\s*=\\s*\"[^\"]+\"|"
-					+ "ENCRYPTION_KEY\\s*=\\s*\"[^\"]+\"|"
-					+ "aesKey\\s*=\\s*\"[^\"]+\"|"
+					+ "AES_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
+					+ "SECRET_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
+					+ "ENCRYPTION_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
+					+ "aesKey\\d*\\s*=\\s*\"[^\"]+\"|"
 					+ "byte\\[\\]\\s*(?:\\w*(?:key|Key|aes|Aes|secret|Secret)\\w*|KEY[A-Z_]*)\\s*=\\s*\"[^\"]{8,}\"\\.getBytes|"
 						// Field-indirect form: a `static final String KEY = "..."` field whose value flows to
 						// SecretKeySpec on another line (the sink line has no literal). jadx does NOT inline a
 						// `static final String` field into its use sites (unlike `static final int`), so the
 						// declaration survives and is the only place the literal appears. The field name must be
 						// an EXACT key-ish token (not a substring) to avoid flagging `KEYWORDS`/`keyDesc` — the
-						// recurring .*-substring FP pattern. The CRYPTO_MARKER class gate (SecretKeySpec/Cipher)
-						// further scopes this to crypto classes. Verified via javac→d8→jadx.
-						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\b\\s*=\\s*\"[^\"]{8,}\"|"
+						// recurring .*-substring FP pattern. An optional `\d*` suffix admits key-rotation naming
+						// (`AES_KEY1`/`AES_KEY2`/`KEY_V1`) — `\b` alone fails at the `Y`→`1` boundary (both word
+						// chars, no boundary), silently dropping every numbered key field (28th audit dim). The
+						// `\d*` does NOT re-open the substring FP: `KEYWORDS` has `w` after `KEY` (not a digit),
+						// so it still does not match. The CRYPTO_MARKER class gate further scopes this. Verified
+						// via javac→d8→jadx (HcMultiKeyProbe2: AES_KEY1/AES_KEY2 both now fire).
+						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\d*\\s*=\\s*\"[^\"]{8,}\"|"
 						// Enum-constructor form (27th audit dim): a hardcoded key stored as an enum constant's
 						// constructor argument `AES_KEY("MyEnumSecretKey12345678")`. The literal is in the enum
 						// constant declaration (NOT a field `String KEY = "..."`, NOT a `SecretKeySpec("...")`
@@ -153,7 +157,7 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						// be a composite key-ish token (not bare `KEY` — `KEY("primary")` is a DB key name, not a
 						// crypto key) to avoid FP, and the CRYPTO_MARKER class gate scopes this to crypto classes.
 						// Verified via javac→d8→jadx (CryptoEnum probe).
-						+ "(?:AES_KEY|SECRET_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\s*\\(\\s*\"[^\"]{8,}\"\\s*\\)");
+						+ "(?:AES_KEY|SECRET_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\d*\\s*\\(\\s*\"[^\"]{8,}\"\\s*\\)");
 	/**
 	 * Hardcoded key material as a byte-array literal or base64 string. Covers the {@code new byte[]{0x..}}
 	 * hex-literal form, the jadx-specific {@code new byte[]{(byte)0x12, (byte)0x34}} cast form (jadx casts
@@ -303,14 +307,27 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (a single line rarely
+			// holds two distinct keys of the same kind, and reporting both would be noise), but the SAME kind
+			// on DIFFERENT lines is reported per-occurrence — every hardcoded key/IV/nonce/salt is an
+			// independent extractable secret. The old `TreeSet<String> reportedKinds` deduped per-CLASS-per-
+			// kind (first match wins, then `break` + `reportedKinds.add(kind)` suppressed all later lines of
+			// that kind), so a class with TWO different hardcoded AES keys reported only the first — a silent
+			// FN on a high-severity extractable secret. `reportedKinds` is still tracked (per-class) so the
+			// cross-line blocks below can skip a kind the per-line pass already covered. (28th audit dim.)
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					java.util.regex.Matcher m = r.pattern.matcher(line);
+					if (m.find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
@@ -321,7 +338,8 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						if ("hardcoded_symmetric_key".equals(r.kind) || "hardcoded_key_bytes".equals(r.kind)) {
 							hasHardcodedKey = true;
 						}
-						break;
+						// Report ALL distinct kinds that match this line (a line may hold both a key and an
+						// IV), but at most one finding per kind per line.
 					}
 				}
 			}
@@ -369,13 +387,13 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			// field name to a crypto-key sink call (SecretKeySpec(NAME, / .init(..., NAME) / Mac): the
 			// binding is what distinguishes a key from an unrelated large byte[] constant in the same
 			// crypto class (an AES S-box lookup table SBOX = {0x63,...} does NOT flow to SecretKeySpec).
-			// ONE/class. (26th audit dimension.)
+			// Per-occurrence (28th audit dim): each byte[] field flowing to a sink is an INDEPENDENT
+			// extractable key — the old `break; // ONE/class` reported only the first, silently dropping a
+			// second hardcoded key field. (26th audit dimension.)
 			if (findings.size() < limit
-					&& !reportedKinds.contains("hardcoded_key_bytes")
-					&& !reportedKinds.contains("hardcoded_symmetric_key")
 					&& CRYPTO_KEY_SINK.matcher(code).find()) {
 				java.util.regex.Matcher fam = FIELD_BYTE_ARRAY_LITERAL.matcher(code);
-				while (fam.find()) {
+				while (fam.find() && findings.size() < limit) {
 					String fieldName = fam.group(1);
 					// Does this field FLOW to a crypto-key sink? Bind by the captured field name so an
 					// unrelated large byte[] (S-box) in the same class does not fire.
@@ -389,7 +407,6 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 										+ "Android Keystore or secure key derivation"));
 						highSeverityCount++;
 						hasHardcodedKey = true;
-						break; // ONE/class
 					}
 				}
 			}

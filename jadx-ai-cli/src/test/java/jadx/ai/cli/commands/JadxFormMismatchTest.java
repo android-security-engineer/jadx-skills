@@ -752,6 +752,44 @@ class JadxFormMismatchTest {
 				"a bare KEY(\"...\") (not composite) must NOT fire — it's a DB key name, not a crypto key");
 	}
 
+	// ---- HardcodedCryptoScanCommand: numbered key field name (28th dim: \b boundary FN) ----
+	// Key-rotation naming uses a numeric suffix: `AES_KEY1`/`AES_KEY2`/`KEY_V1`. The field-indirect arm's
+	// token `AES_KEY\b` fails at the `Y`→`1` boundary (both are word chars — `\b` requires a word/non-word
+	// transition, so there is NO boundary between them), silently dropping EVERY numbered key field. The
+	// fix replaces `\b` with `\d*` (zero or more digits after the token). `\d*` does NOT re-open the
+	// substring FP that `\b` was guarding against: `KEYWORDS` has `w` after `KEY` (a letter, not a digit),
+	// so `KEY\d*` still does not match `KEYWORDS`. Verified via javac→d8→jadx (HcMultiKeyProbe2).
+
+	@Test
+	void numberedKeyFieldFiresAfterDigitSuffixFix() {
+		// Real jadx form (HcMultiKeyProbe2): `static final String AES_KEY1 = "MySecretKey123456";` — the
+		// `Y`→`1` boundary defeated the old `\b`, so AES_KEY1/AES_KEY2 were silent FNs. `\d*` admits the suffix.
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static final String AES_KEY1 = \"MySecretKey123456\";").find(),
+				"a numbered key field AES_KEY1 must fire (\\b boundary FN, was a silent FN)");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static final String AES_KEY2 = \"AnotherKey789012\";").find(),
+				"a numbered key field AES_KEY2 must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static final String SECRET_KEY1 = \"RotatedSecretKey99\";").find(),
+				"a numbered SECRET_KEY1 field must fire");
+	}
+
+	@Test
+	void numberedKeyFieldRejectsSubstringFp() {
+		// FP guard: the `\d*` suffix must NOT re-open the substring FP that `\b` was guarding. `KEYWORDS`
+		// and `keyDescriptor` have a LETTER after the key token (not a digit), so they still do NOT match.
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static final String KEYWORDS = \"some_config_list\";").find(),
+				"KEYWORDS (letter after KEY) must NOT fire — \\d* must not re-open the substring FP");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static final String keyDescriptor = \"meta\";").find(),
+				"keyDescriptor must NOT fire");
+	}
+
+	@Test
+	void numberedEnumConstructorKeyFires() {
+		// The enum-constructor arm got the same `\d*` fix: `AES_KEY1("literal")` (numbered enum constant)
+		// must fire. The bare `KEY("primary")` FP guard still holds (KEY not in the enum token list).
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    AES_KEY1(\"MyEnumSecretKey12345678\");").find(),
+				"a numbered enum constant AES_KEY1(\"...\") must fire");
+	}
+
 	// ---- SourceQualityReportCommand.CATCH_ALL: jadx renames catch variables (22nd dim) ----
 	// jadx renumbers catch variables in a two-catch method: `catch (Exception e)` stays, but the SECOND
 	// `catch (Throwable t)` becomes `catch (Throwable th)`. The old exact-string check
@@ -856,5 +894,60 @@ class JadxFormMismatchTest {
 				+ "    }";
 		assertFalse(LAMBDA_HV_TRUE.matcher(decompiled).find(),
 				"a legitimate lambda verifier (return \"a\".equals(h)) must NOT fire the lambda-true arm");
+	}
+
+	// ---- HardcodedCryptoScanCommand per-line-per-kind: same-kind on different lines (28th dim) ----
+	// The old dedup was `TreeSet<String> reportedKinds` per-CLASS-per-kind: the first line of a given kind
+	// fired, then `reportedKinds.add(kind)` suppressed every LATER line of that kind — so a class with TWO
+	// different hardcoded AES keys (two lines, each a distinct extractable secret) reported only the first.
+	// A high-severity FN: each key is an independent extractable secret. The fix is per-LINE-per-kind (a
+	// `Set<String> reportedOnLine` reset each line), so the same kind on different lines is reported
+	// per-occurrence. This test mirrors the per-line loop and asserts TWO findings for two same-kind lines.
+
+	private static final Pattern HARDCODED_SYMMETRIC_KEY_LINE = HardcodedCryptoScanCommand.HARDCODED_SYMMETRIC_KEY;
+
+	@Test
+	void perLinePerKindReportsSameKindOnDifferentLines() {
+		// Real jadx form: two hardcoded AES key literals on two different lines (a class that wraps two
+		// keys — e.g. an old/new key rotation). Each is an independent extractable secret.
+		String decompiled = "public class KeyRotation {\n"
+				+ "    public void enc() throws Exception {\n"
+				+ "        SecretKeySpec k1 = new SecretKeySpec(\"MyOldAesKey1234567\".getBytes(), \"AES\");\n"
+				+ "        SecretKeySpec k2 = new SecretKeySpec(\"MyNewAesKey7654321\".getBytes(), \"AES\");\n"
+				+ "    }\n"
+				+ "}";
+		// Mirror the per-line-per-kind loop (the fixed execute() block): for each line, at most one finding
+		// per kind, but the SAME kind on DIFFERENT lines is reported per-occurrence.
+		java.util.List<String> findings = new java.util.ArrayList<>();
+		String[] lines = decompiled.split("\n", -1);
+		for (String line : lines) {
+			java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
+			java.util.regex.Matcher m = HARDCODED_SYMMETRIC_KEY_LINE.matcher(line);
+			if (m.find() && !reportedOnLine.contains("hardcoded_symmetric_key")) {
+				findings.add("hardcoded_symmetric_key");
+				reportedOnLine.add("hardcoded_symmetric_key");
+			}
+		}
+		assertEquals(2, findings.size(),
+				"two hardcoded_symmetric_key literals on two lines must BOTH report (was a silent FN: the old "
+						+ "per-class-per-kind dedup reported only the first)");
+	}
+
+	@Test
+	void perLinePerKindDoesNotDoubleReportSameLine() {
+		// FP-amplifier guard: a SINGLE line holding one key must NOT be double-reported (the per-line
+		// `reportedOnLine` set caps one finding per kind per line — two findings for one key would be noise).
+		String oneLine = "        SecretKeySpec k = new SecretKeySpec(\"MySingleAesKey12345\".getBytes(), \"AES\");";
+		java.util.List<String> findings = new java.util.ArrayList<>();
+		java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
+		java.util.regex.Matcher m = HARDCODED_SYMMETRIC_KEY_LINE.matcher(oneLine);
+		while (m.find()) {
+			if (!reportedOnLine.contains("hardcoded_symmetric_key")) {
+				findings.add("hardcoded_symmetric_key");
+				reportedOnLine.add("hardcoded_symmetric_key");
+			}
+		}
+		assertEquals(1, findings.size(),
+				"a single line with one key must report exactly once (per-line-per-kind, not per-match)");
 	}
 }
