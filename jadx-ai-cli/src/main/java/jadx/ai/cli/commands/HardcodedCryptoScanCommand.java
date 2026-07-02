@@ -216,6 +216,21 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			"byte\\[\\]\\s*(\\w+)\\s*=\\s*\\{\\s*(?:0x[0-9a-fA-F]+|\\(byte\\)\\s*0x[0-9a-fA-F]+|\\d{1,3})"
 					+ "\\s*(?:,\\s*(?:0x[0-9a-fA-F]+|\\(byte\\)\\s*0x[0-9a-fA-F]+|\\d{1,3})\\s*){8,}");
 	/**
+	 * A local {@code byte[]} initialized from a hardcoded string literal's {@code .getBytes()} — jadx's
+	 * decompiled form of a hardcoded key written as {@code byte[] key = "MySecretKey123456".getBytes();}.
+	 * jadx renames the local to a NON-key-ish name ({@code bytes}/{@code bArr} — the 21st-dim name-gating
+	 * arm of {@link #HARDCODED_SYMMETRIC_KEY} misses), the assignment line has NO {@code SecretKeySpec(}
+	 * (the inline arm misses — jadx keeps the literal on the ASSIGNMENT line, NOT the sink line), and the
+	 * array has no {@code \{} body ({@link #HARDCODED_KEY_BYTES} misses) — a silent FN on a high-severity
+	 * hardcoded key. Captures the local name (group 1) so the cross-line block can BIND it to a crypto-key
+	 * sink call ({@code SecretKeySpec(NAME,} / {@code .init(..., NAME)}), not an unrelated byte[] local
+	 * (e.g. a serialised-then-read buffer {@code byte[] data = response.getBytes()}) — the variable-name
+	 * binding is the FP guard. The ≥8-char literal floor excludes short non-key strings. Package-private
+	 * for testing (28th audit dimension — surfaced via HcMultiKeyProbe where jadx renamed key1/key2→bytes).
+	 */
+	static final Pattern LOCAL_BYTE_FROM_STRING = Pattern.compile(
+			"byte\\[\\]\\s*(\\w+)\\s*=\\s*\"[^\"]{8,}\"\\.getBytes\\s*\\(");
+	/**
 	 * Hardcoded GCM nonce. The inline {@code GCMParameterSpec(bits, "...")} arm allows an optional
 	 * {@code (} after the comma: when the nonce is assembled via StringBuilder.append(...).append(...)
 	 * (a common obfuscation idiom), javac/d8 constant-folds the chain and jadx emits
@@ -405,6 +420,35 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 								"Hardcoded key material in a byte[] field initializer (≥9 byte constants) "
 										+ "flowing to a crypto sink — extractable from decompiled code; use "
 										+ "Android Keystore or secure key derivation"));
+						highSeverityCount++;
+						hasHardcodedKey = true;
+					}
+				}
+			}
+
+			// Local byte[] from a hardcoded string literal's getBytes (28th audit dim): a key written as
+			// `byte[] key = "MySecretKey123456".getBytes(); ... new SecretKeySpec(key, "AES")` decompiles as
+			// `byte[] bytes = "MySecretKey123456".getBytes(); ... new SecretKeySpec(bytes, "AES")`. jadx
+			// RENAMES the local to a non-key-ish name (bytes/bArr — the name-gated arm of
+			// HARDCODED_SYMMETRIC_KEY misses), keeps the literal on the ASSIGNMENT line (not the sink line —
+			// the inline arm misses), and the array has no `{` body (HARDCODED_KEY_BYTES misses) — a silent
+			// FN. Recover by matching the assignment and BINDING the captured local name to a crypto-key
+			// sink (SecretKeySpec(NAME, / .init(..., NAME) / Mac(NAME)): the binding distinguishes a key from
+			// an unrelated byte[] local (a response buffer `byte[] data = resp.getBytes()` does NOT flow to
+			// SecretKeySpec). Per-occurrence: each local flowing to a sink is an independent key.
+			if (findings.size() < limit
+					&& CRYPTO_KEY_SINK.matcher(code).find()) {
+				java.util.regex.Matcher lam = LOCAL_BYTE_FROM_STRING.matcher(code);
+				while (lam.find() && findings.size() < limit) {
+					String localName = lam.group(1);
+					java.util.regex.Pattern localToSink = java.util.regex.Pattern.compile(
+							"(?:SecretKeySpec\\s*\\([^)]*\\b|\\.init\\s*\\([^)]*\\b|Mac\\s*\\([^)]*\\b)"
+									+ java.util.regex.Pattern.quote(localName) + "\\b");
+					if (localToSink.matcher(code).find()) {
+						findings.add(finding("hardcoded_key_bytes", "high", fullName, 0,
+								"Hardcoded key material as a string literal converted to byte[] via "
+										+ "getBytes() and flowing to a crypto sink — extractable from "
+										+ "decompiled code; use Android Keystore or secure key derivation"));
 						highSeverityCount++;
 						hasHardcodedKey = true;
 					}

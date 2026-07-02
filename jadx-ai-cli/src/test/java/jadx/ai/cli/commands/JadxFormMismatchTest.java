@@ -717,6 +717,74 @@ class JadxFormMismatchTest {
 		return false;
 	}
 
+	// ---- HardcodedCryptoScanCommand: local byte[] from string-literal getBytes (28th dim) ----
+	// A key written as `byte[] key = "MySecretKey123456".getBytes(); new SecretKeySpec(key, "AES")` decompiles
+	// as `byte[] bytes = "MySecretKey123456".getBytes(); ... new SecretKeySpec(bytes, "AES")`. jadx RENAMES
+	// the local to a non-key-ish name (bytes/bArr — name-gated arm misses), keeps the literal on the
+	// ASSIGNMENT line (not the sink line — inline arm misses), and there's no `{` body (HARDCODED_KEY_BYTES
+	// misses) — a silent FN. Recovered by LOCAL_BYTE_FROM_STRING + a local-name→sink binding (mirrors the
+	// 26th-dim field block, but for locals). The binding is the FP guard: a response buffer
+	// `byte[] data = resp.getBytes()` does NOT flow to SecretKeySpec. Verified via javac→d8→jadx
+	// (HcMultiKeyProbe: key1/key2 renamed to `bytes`, count 0→2).
+
+	private static final Pattern LOCAL_BYTE_FROM_STRING = HardcodedCryptoScanCommand.LOCAL_BYTE_FROM_STRING;
+
+	@Test
+	void localByteFromStringMatchesJadxRenamedLocalForm() {
+		// Real jadx form (HcMultiKeyProbe): jadx renamed `key1`→`bytes` (non-key-ish). The literal sits on
+		// the assignment line `byte[] bytes = "...".getBytes(`, NOT the sink line. Captures the local name.
+		String decompiled = "        byte[] bytes = \"MySecretKey123456\".getBytes();";
+		java.util.regex.Matcher m = LOCAL_BYTE_FROM_STRING.matcher(decompiled);
+		assertTrue(m.find(), "a byte[] local from a string-literal getBytes must match (was a silent FN)");
+		assertEquals("bytes", m.group(1), "the local name is captured for sink binding (jadx renamed key1→bytes)");
+	}
+
+	@Test
+	void localByteFromStringRejectsShortLiteral() {
+		// FP guard: a short non-key string (<8 chars) must not match — it is unlikely to be a crypto key.
+		assertFalse(LOCAL_BYTE_FROM_STRING.matcher("        byte[] b = \"short\".getBytes();").find(),
+				"a <8-char string literal must not match the local-byte-from-string key arm");
+	}
+
+	@Test
+	void localByteFromStringRejectsNonGetBytesForm() {
+		// The arm is scoped to `.getBytes(` — a byte[] from a method call (read, decode) is NOT a hardcoded
+		// string-literal key and must not match.
+		assertFalse(LOCAL_BYTE_FROM_STRING.matcher("        byte[] b = in.read(buffer);").find(),
+				"a byte[] from a non-getBytes source must not match");
+	}
+
+	@Test
+	void localByteFlowsToCryptoSinkFiresAndResponseBufferDoesNot() {
+		// The cross-line binding: a byte[] local from a string literal FLOWING to SecretKeySpec(NAME, fires;
+		// a response buffer `byte[] data = "body".getBytes()` that flows only to doFinal (NOT a key sink)
+		// must NOT fire — the variable-name binding is the FP guard.
+		String keyClass = "        byte[] bytes = \"MySecretKey123456\".getBytes();\n"
+				+ "        Cipher c = Cipher.getInstance(\"AES\");\n"
+				+ "        c.init(1, new SecretKeySpec(bytes, \"AES\"));\n";
+		String bufferClass = "        byte[] data = \"someresponsebody\".getBytes();\n"
+				+ "        Cipher c = Cipher.getInstance(\"AES\");\n"
+				+ "        return c.doFinal(data);\n";
+		assertTrue(localFlowsToSink(keyClass), "a byte[] local from a literal flowing to SecretKeySpec must fire");
+		assertFalse(localFlowsToSink(bufferClass),
+				"a response buffer flowing only to doFinal must NOT fire (FP guard)");
+	}
+
+	/** Mirrors the execute() cross-line block's local-name→sink binding check. */
+	private boolean localFlowsToSink(String code) {
+		java.util.regex.Matcher lam = LOCAL_BYTE_FROM_STRING.matcher(code);
+		while (lam.find()) {
+			String localName = lam.group(1);
+			java.util.regex.Pattern localToSink = java.util.regex.Pattern.compile(
+					"(?:SecretKeySpec\\s*\\([^)]*\\b|\\.init\\s*\\([^)]*\\b|Mac\\s*\\([^)]*\\b)"
+							+ java.util.regex.Pattern.quote(localName) + "\\b");
+			if (localToSink.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// ---- HardcodedCryptoScanCommand: enum-constructor key (27th dim: enum constant literal) ----
 	// A hardcoded key stored as an enum constant's constructor argument `AES_KEY("MyEnumSecretKey...")`
 	// decompiles with the literal in the enum-constant declaration — NOT a field `String KEY = "..."` (so
