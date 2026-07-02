@@ -59,6 +59,7 @@ public class ExportCommand extends AbstractCommand {
 
 		List<ExportResult> exported = new ArrayList<>();
 		int errors = 0;
+		List<String> failedClasses = new ArrayList<>();
 
 		for (JavaClass cls : decompiler.getClasses()) {
 			if (packageFilter != null && !cls.getPackage().startsWith(packageFilter)) {
@@ -81,8 +82,13 @@ public class ExportCommand extends AbstractCommand {
 				r.className = cls.getFullName();
 				r.outputPath = outputPath.toString();
 				exported.add(r);
-			} catch (IOException e) {
+			} catch (Exception e) {
+				// jadx getCode()/getSmali() throw JadxRuntimeException (unchecked, wrapping
+				// CodegenException/DecodeException) on malformed classes — NOT IOException. A bare
+				// catch(IOException) let these escape and abort the whole export loop midway,
+				// dropping every class after the first malformed one. Catch Exception and continue.
 				errors++;
+				failedClasses.add(cls.getFullName());
 			}
 		}
 
@@ -91,6 +97,7 @@ public class ExportCommand extends AbstractCommand {
 		summary.errorCount = errors;
 		summary.outputDir = outputDir.getAbsolutePath();
 		summary.files = exported;
+		summary.failedClasses = failedClasses;
 		return JsonOutput.ok(summary);
 	}
 
@@ -104,5 +111,6 @@ public class ExportCommand extends AbstractCommand {
 		int errorCount;
 		String outputDir;
 		List<ExportResult> files;
+		List<String> failedClasses;
 	}
 }

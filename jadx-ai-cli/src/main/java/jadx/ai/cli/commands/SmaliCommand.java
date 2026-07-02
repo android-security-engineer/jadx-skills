@@ -61,27 +61,34 @@ public class SmaliCommand extends AbstractCommand {
 			cls = matches.get(0);
 		}
 
-		Map<String, Object> data = new LinkedHashMap<>();
-		data.put("className", cls.getFullName());
+		// jadx getSmali() throws JadxRuntimeException (unchecked) on malformed classes — guard so
+		// the daemon/MCP/server caller gets a structured SmaliFailed errorType, not a crash.
+		try {
+			Map<String, Object> data = new LinkedHashMap<>();
+			data.put("className", cls.getFullName());
 
-		if (methodShortId != null && !methodShortId.isEmpty()) {
-			JavaMethod m = cls.searchMethodByShortId(methodShortId);
-			if (m == null) {
-				return JsonOutput.error("MethodNotFound",
-						"Method not found in " + cls.getFullName() + ": " + methodShortId);
+			if (methodShortId != null && !methodShortId.isEmpty()) {
+				JavaMethod m = cls.searchMethodByShortId(methodShortId);
+				if (m == null) {
+					return JsonOutput.error("MethodNotFound",
+							"Method not found in " + cls.getFullName() + ": " + methodShortId);
+				}
+				// getSmali() is class-level; isolate the method's smali block by signature markers.
+				String full = cls.getSmali();
+				String methodSmali = extractMethodSmali(full, m);
+				data.put("methodSmali", truncate(methodSmali, maxChars));
+				data.put("methodSignature", methodShortId);
+				data.put("truncated", methodSmali != null && methodSmali.length() > maxChars);
+			} else {
+				String full = cls.getSmali();
+				data.put("fullSmali", truncate(full, maxChars));
+				data.put("truncated", full != null && full.length() > maxChars);
 			}
-			// getSmali() is class-level; isolate the method's smali block by signature markers.
-			String full = cls.getSmali();
-			String methodSmali = extractMethodSmali(full, m);
-			data.put("methodSmali", truncate(methodSmali, maxChars));
-			data.put("methodSignature", methodShortId);
-			data.put("truncated", methodSmali != null && methodSmali.length() > maxChars);
-		} else {
-			String full = cls.getSmali();
-			data.put("fullSmali", truncate(full, maxChars));
-			data.put("truncated", full != null && full.length() > maxChars);
+			return JsonOutput.ok(data);
+		} catch (Exception e) {
+			return JsonOutput.error("SmaliFailed",
+					"Failed to render smali for " + cls.getFullName() + ": " + e.getMessage());
 		}
-		return JsonOutput.ok(data);
 	}
 
 	/**

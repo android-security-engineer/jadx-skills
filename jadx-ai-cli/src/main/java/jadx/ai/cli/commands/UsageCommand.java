@@ -58,16 +58,25 @@ public class UsageCommand extends AbstractCommand {
 			cls = matches.get(0);
 		}
 
-		if (methodShortId != null && !methodShortId.isBlank()) {
-			return queryMethodUsageByShortId(cls, methodShortId.trim());
+		// jadx getCode() (called as a decompile trigger in each query path) and the subsequent
+		// getUsed()/getUseIn() traversals throw JadxRuntimeException (unchecked) on malformed
+		// classes — guard so the daemon/MCP/server caller gets a structured UsageFailed errorType,
+		// not a crash. (ClassNotFound handled above; MethodNotFound/FieldNotFound inside each path.)
+		try {
+			if (methodShortId != null && !methodShortId.isBlank()) {
+				return queryMethodUsageByShortId(cls, methodShortId.trim());
+			}
+			if (methodName != null) {
+				return queryMethodUsage(cls, methodName);
+			}
+			if (fieldName != null) {
+				return queryFieldUsage(cls, fieldName);
+			}
+			return queryClassUsage(cls);
+		} catch (Exception e) {
+			return JsonOutput.error("UsageFailed",
+					"Failed to analyze usage for " + cls.getFullName() + ": " + e.getMessage());
 		}
-		if (methodName != null) {
-			return queryMethodUsage(cls, methodName);
-		}
-		if (fieldName != null) {
-			return queryFieldUsage(cls, fieldName);
-		}
-		return queryClassUsage(cls);
 	}
 
 	private Object queryClassUsage(JavaClass cls) {

@@ -58,13 +58,22 @@ public class DecompileCommand extends AbstractCommand {
 
 		// Short id takes precedence over bare method name: it pins a single method (disambiguating
 		// overloads) whereas --method returns ALL methods of that name and lets the caller pick.
-		if (methodShortId != null && !methodShortId.isBlank()) {
-			return decompileMethodByShortId(cls, methodShortId.trim());
+		// jadx getCode()/getCodeStr()/getSmali() throw JadxRuntimeException (unchecked, wrapping
+		// CodegenException/DecodeException) on malformed classes — without this guard a single
+		// un-decompilable class makes execute() throw, crashing the daemon/MCP/server caller (no
+		// structured JSON). Catch and return DecompileFailed so the client sees the errorType.
+		try {
+			if (methodShortId != null && !methodShortId.isBlank()) {
+				return decompileMethodByShortId(cls, methodShortId.trim());
+			}
+			if (methodName != null && !methodName.isEmpty()) {
+				return decompileMethod(cls, methodName);
+			}
+			return decompileClass(cls);
+		} catch (Exception e) {
+			return JsonOutput.error("DecompileFailed",
+					"Failed to decompile " + cls.getFullName() + ": " + e.getMessage());
 		}
-		if (methodName != null && !methodName.isEmpty()) {
-			return decompileMethod(cls, methodName);
-		}
-		return decompileClass(cls);
 	}
 
 	private Object decompileClass(JavaClass cls) {
