@@ -71,7 +71,8 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 					+ "HostnameVerifier|setHostnameVerifier|TrustManager|X509TrustManager|"
 					+ "sslSocketFactory|connectTimeout|readTimeout");
 
-	private static final Pattern HTTP_URL = Pattern.compile("\"http://[^\"]+\"");
+	// Package-private for the per-kind-dedup unit test (28th audit dim) to mirror the per-line loop.
+	static final Pattern HTTP_URL = Pattern.compile("\"http://[^\"]+\"");
 	/**
 	 * A bare {@code "http://"} scheme — not a full URL string (e.g. {@code "http://" + host},
 	 * {@code "http://".concat(host)}, or a {@code "http://"} constant). {@link #HTTP_URL} requires a
@@ -288,22 +289,32 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 				continue; // already reported for this class
 			}
 
-			// Per-line rule detection
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (a single line rarely
+			// holds two distinct cleartext URLs of the same kind, and reporting both would be noise), but the
+			// SAME kind on DIFFERENT lines is reported per-occurrence — every cleartext http:// URL is an
+			// independent exposure (different endpoints leak different data). The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported the first line of each kind then suppressed all later
+			// lines of that kind, so a class hitting TWO different http:// endpoints reported only the first
+			// — a silent FN. `cleartext_http` is a data-value kind (per-occurrence); the config kinds
+			// (insecure_retrofit/insecure_okhttp_cleartext) are typically single-line and unaffected.
+			// (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
 						if ("cleartext_http".equals(r.kind)) {
 							cleartextFlag[0] = true;
 						}
-						break;
 					}
 				}
 			}

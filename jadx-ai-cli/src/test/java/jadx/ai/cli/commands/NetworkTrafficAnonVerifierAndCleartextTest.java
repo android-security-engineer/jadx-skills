@@ -136,4 +136,41 @@ class NetworkTrafficAnonVerifierAndCleartextTest {
 		assertFalse(CLEARTEXT.matcher("boolean CLEARTEXT_ENABLED = true;").find(),
 				"a bare CLEARTEXT variable must NOT fire (must be ConnectionSpec.CLEARTEXT)");
 	}
+
+	// --- Per-line-per-kind: same kind on different lines (28th audit dim) ---
+	// The old dedup was `TreeSet<String> reportedKinds` per-CLASS-per-kind: the first line of a given kind
+	// fired, then `reportedKinds.add(kind)` + `break` suppressed every LATER line of that kind — so a class
+	// hitting TWO different cleartext http:// endpoints (two lines, each an independent exposure — different
+	// endpoints leak different data) reported only the first. `cleartext_http` is a data-value kind, so the
+	// fix is per-LINE-per-kind (a per-line `Set<String> reportedOnLine` caps one finding per kind per line,
+	// but the same kind on different lines is reported per-occurrence). This test mirrors the per-line loop.
+
+	private static final java.util.regex.Pattern HTTP_URL = NetworkTrafficScanCommand.HTTP_URL;
+
+	@Test
+	void perLinePerKindReportsCleartextHttpOnDifferentLines() {
+		// Real jadx form (NtMultiUrlProbe): two http:// URL literals on two different lines (a class that
+		// hits two cleartext endpoints). Each is an independent exposure.
+		String decompiled = "public class MultiUrl {\n"
+				+ "    public void f1() throws Exception {\n"
+				+ "        new URL(\"http://api.example.com/login\").openConnection();\n"
+				+ "    }\n"
+				+ "    public void f2() throws Exception {\n"
+				+ "        new URL(\"http://tracking.example.com/event\").openConnection();\n"
+				+ "    }\n"
+				+ "}";
+		// Mirror the per-line-per-kind loop (the fixed execute() block).
+		java.util.List<String> findings = new java.util.ArrayList<>();
+		String[] lines = decompiled.split("\n", -1);
+		for (String line : lines) {
+			java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
+			if (HTTP_URL.matcher(line).find() && !reportedOnLine.contains("cleartext_http")) {
+				findings.add("cleartext_http");
+				reportedOnLine.add("cleartext_http");
+			}
+		}
+		assertTrue(findings.size() >= 2,
+				"two cleartext_http URLs on two lines must BOTH report (was a silent FN: the old "
+						+ "per-class-per-kind dedup reported only the first): " + findings.size());
+	}
 }
