@@ -39,9 +39,24 @@ public class NfcScanCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum number of findings", defaultValue = "200")
 	protected int limit = 200;
 
-	private static final Pattern NFC_MARKER = Pattern.compile(
+	// NFC intent-filter actions. The identifier arms (ACTION_NDEF_DISCOVERED etc.) match source-form
+	// code; the literal arms match jadx's folded form — Intent.ACTION_NDEF_DISCOVERED is a
+	// compile-time String constant that folds to "android.nfc.action.NDEF_DISCOVERED", so a code
+	// branch like equals(Intent.ACTION_NDEF_DISCOVERED) decompiles to equals("android.nfc.action.
+	// NDEF_DISCOVERED") and the identifier never appears. Both forms covered. Package-private for
+	// testing (19th audit dimension).
+	static final String NFC_ACTION_REGEX =
+			"ACTION_NDEF_DISCOVERED|ACTION_TECH_DISCOVERED|ACTION_TAG_DISCOVERED|"
+					+ "android\\.nfc\\.action\\.NDEF_DISCOVERED|android\\.nfc\\.action\\.TECH_DISCOVERED|"
+					+ "android\\.nfc\\.action\\.TAG_DISCOVERED";
+
+	/**
+	 * Gate: only scan classes touching NFC. Includes the folded action literals
+	 * (see {@link #NFC_ACTION_REGEX}). Package-private for testing (19th audit dimension).
+	 */
+	static final Pattern NFC_MARKER = Pattern.compile(
 			"android\\.nfc|NfcAdapter|NdefMessage|NdefRecord|Ndef\\.|NfcManager|"
-					+ "ACTION_NDEF_DISCOVERED|ACTION_TECH_DISCOVERED|ACTION_TAG_DISCOVERED|Tag\\b");
+					+ NFC_ACTION_REGEX + "|Tag\\b");
 
 	private static final class Rule {
 		final Pattern pattern;
@@ -58,7 +73,7 @@ public class NfcScanCommand extends AbstractCommand {
 	}
 
 	private static final List<Rule> RULES = List.of(
-			new Rule("ACTION_NDEF_DISCOVERED|ACTION_TECH_DISCOVERED|ACTION_TAG_DISCOVERED",
+			new Rule(NFC_ACTION_REGEX,
 					"nfc_intent_filter", "medium",
 					"NFC intent-filter action — the app is launched when a tag matching its filter is scanned; an externally-reachable entry point (verify payload handling)"),
 			new Rule("enableForegroundDispatch\\s*\\(|enableReaderMode\\s*\\(",
@@ -96,9 +111,15 @@ public class NfcScanCommand extends AbstractCommand {
 
 		String manifest = loadManifest(decompiler);
 		if (manifest != null) {
-			if (manifest.contains("ACTION_NDEF_DISCOVERED")
-					|| manifest.contains("ACTION_TECH_DISCOVERED")
-					|| manifest.contains("ACTION_TAG_DISCOVERED")) {
+			// jadx decodes the binary manifest to literal action names, e.g.
+			// <action android:name="android.nfc.action.NDEF_DISCOVERED"/> — the value is the FULL
+			// action string, which does NOT contain the Java-identifier substring
+			// "ACTION_NDEF_DISCOVERED" (it's "action.NDEF_DISCOVERED": lowercase "action" + dot).
+			// So contains("ACTION_...") never matched and hasNfcManifestFilter was always false
+			// on a real decoded manifest. Match the decoded literal form. (19th audit dimension.)
+			if (manifest.contains("android.nfc.action.NDEF_DISCOVERED")
+					|| manifest.contains("android.nfc.action.TECH_DISCOVERED")
+					|| manifest.contains("android.nfc.action.TAG_DISCOVERED")) {
 				hasNfcManifestFilter = true;
 			}
 			// <tech> entries inside a tech-list xml resource

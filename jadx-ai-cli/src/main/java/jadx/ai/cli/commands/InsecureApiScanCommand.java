@@ -65,7 +65,11 @@ public class InsecureApiScanCommand extends AbstractCommand {
 					+ "UsageStatsManager|queryUsageStats|dismissKeyguard|KeyguardManager|PackageInstaller|"
 					+ "ACTION_INSTALL_PACKAGE|Build\\.SERIAL|Build\\.getSerial|ANDROID_ID|getDeviceId|getImei|"
 					+ "getSubscriberId|getSimSerialNumber|getMeid|getIccSerialNumber|MediaDrm|"
-					+ "getWidevineDeviceId|getPropertyMediaDrm");
+					// Folded form of Intent.ACTION_INSTALL_PACKAGE — the identifier arm misses a legacy
+					// startActivity(new Intent("android.intent.action.INSTALL_PACKAGE")) class that has no
+					// PackageInstaller token, so the gate would skip the whole class. (19th audit dimension.)
+					+ "getWidevineDeviceId|getPropertyMediaDrm|"
+					+ "\"android\\.intent\\.action\\.INSTALL_PACKAGE\"");
 
 	/**
 	 * Persistent device-identifier APIs — {@code Build.SERIAL} (the deprecated field) AND its API 26+
@@ -110,6 +114,18 @@ public class InsecureApiScanCommand extends AbstractCommand {
 	 */
 	static final Pattern KEYGUARD_DISMISS = Pattern.compile("dismissKeyguard|requestDismissKeyguard");
 
+	/**
+	 * Package-install capability. {@code Intent.ACTION_INSTALL_PACKAGE} is a compile-time String
+	 * constant that jadx folds to {@code "android.intent.action.INSTALL_PACKAGE"}, so
+	 * {@code new Intent(Intent.ACTION_INSTALL_PACKAGE)} decompiles as
+	 * {@code new Intent("android.intent.action.INSTALL_PACKAGE")} — the identifier vanishes. The
+	 * identifier arms alone missed the legacy {@code startActivity(new Intent(ACTION_INSTALL_PACKAGE))}
+	 * form (no PackageInstaller fallback). Package-private for testing (19th audit dimension).
+	 */
+	static final Pattern PACKAGE_INSTALL = Pattern.compile(
+			"PackageInstaller|ACTION_INSTALL_PACKAGE|Intent\\.ACTION_INSTALL_PACKAGE|"
+					+ "\"android\\.intent\\.action\\.INSTALL_PACKAGE\"");
+
 	private static final Rule[] RULES = {
 		new Rule("setComponentEnabledSetting", "component_toggle", "medium",
 				"setComponentEnabledSetting() — can dynamically enable/disable components; "
@@ -121,7 +137,7 @@ public class InsecureApiScanCommand extends AbstractCommand {
 				"KeyguardManager.dismissKeyguard()/requestDismissKeyguard() — bypasses the lock "
 						+ "screen; an app can dismiss the device lock without user authentication. "
 						+ "(isKeyguardLocked() was removed — it is a read-only query, not a bypass)"),
-		new Rule("PackageInstaller|ACTION_INSTALL_PACKAGE|Intent\\.ACTION_INSTALL_PACKAGE",
+		new Rule(PACKAGE_INSTALL,
 				"package_install", "high",
 				"PackageInstaller / ACTION_INSTALL_PACKAGE — the app can install other APKs; "
 						+ "verify it does not silently install malware"),

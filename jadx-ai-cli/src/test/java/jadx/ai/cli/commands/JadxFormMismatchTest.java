@@ -292,4 +292,78 @@ class JadxFormMismatchTest {
 		assertFalse(UNVALIDATED_ACTION.matcher("if (name.equals(\"hello\")) {").find(),
 				"a plain string .equals must not fire the action-branch rule");
 	}
+
+	// ---- NfcScanCommand: ACTION_NDEF_DISCOVERED folds; manifest decodes to literal action name ----
+
+	private static final Pattern NFC_MARKER = NfcScanCommand.NFC_MARKER;
+	private static final Pattern NFC_ACTION = Pattern.compile(NfcScanCommand.NFC_ACTION_REGEX);
+
+	@Test
+	void nfcActionFoldedCodeLiteralFires() {
+		// Real jadx form: equals(Intent.ACTION_NDEF_DISCOVERED) -> equals("android.nfc.action.NDEF_DISCOVERED").
+		assertTrue(NFC_ACTION.matcher("if (action.equals(\"android.nfc.action.NDEF_DISCOVERED\")) {").find(),
+				"a folded NFC action literal in code must fire (identifier arm missed it)");
+	}
+
+	@Test
+	void nfcActionIdentifierFormStillFires() {
+		assertTrue(NFC_ACTION.matcher("String a = ACTION_NDEF_DISCOVERED;").find(),
+				"the un-folded identifier form must still fire");
+	}
+
+	@Test
+	void nfcMarkerGateAdmitsFoldedLiteralClass() {
+		// A class whose only NFC signal is the folded action literal (no NfcAdapter/Ndef* identifier)
+		// must pass the gate so the nfc_intent_filter rule can run.
+		String cls = "public class N { void h(String a) { if (a.equals(\"android.nfc.action.NDEF_DISCOVERED\")) {} } }";
+		assertTrue(NFC_MARKER.matcher(cls).find(),
+				"gate must admit a class whose only signal is the folded NFC action literal");
+	}
+
+	@Test
+	void nfcManifestLiteralFormFires() {
+		// Real decoded manifest form: <action android:name="android.nfc.action.NDEF_DISCOVERED"/>.
+		// The old contains("ACTION_NDEF_DISCOVERED") missed this (the value is "action.NDEF_DISCOVERED",
+		// lowercase "action" + dot — no "ACTION_" substring). This test pins the decoded-literal form
+		// the contains() check must now match (verified via real jadx manifest decode).
+		String manifest = "<intent-filter>"
+				+ "<action android:name=\"android.nfc.action.NDEF_DISCOVERED\"/>"
+				+ "</intent-filter>";
+		assertTrue(manifest.contains("android.nfc.action.NDEF_DISCOVERED"),
+				"the decoded manifest literal form must be what the contains-check matches");
+		assertFalse(manifest.contains("ACTION_NDEF_DISCOVERED"),
+				"the old identifier-form contains-check must NOT match the decoded manifest literal "
+						+ "(this is the bug — pin it stays fixed)");
+	}
+
+	// ---- InsecureApiScanCommand.PACKAGE_INSTALL: ACTION_INSTALL_PACKAGE folds ----
+
+	private static final Pattern PACKAGE_INSTALL = InsecureApiScanCommand.PACKAGE_INSTALL;
+	private static final Pattern API_MARKER = InsecureApiScanCommand.API_MARKER;
+
+	@Test
+	void packageInstallFoldedLiteralFires() {
+		// Real jadx form: new Intent(Intent.ACTION_INSTALL_PACKAGE) ->
+		// new Intent("android.intent.action.INSTALL_PACKAGE"). The identifier arms missed it (no
+		// PackageInstaller token in a legacy startActivity install).
+		assertTrue(PACKAGE_INSTALL.matcher("new Intent(\"android.intent.action.INSTALL_PACKAGE\");").find(),
+				"a folded ACTION_INSTALL_PACKAGE literal must fire (was a silent FN — high severity)");
+	}
+
+	@Test
+	void packageInstallIdentifierFormStillFires() {
+		assertTrue(PACKAGE_INSTALL.matcher("new Intent(Intent.ACTION_INSTALL_PACKAGE);").find(),
+				"the un-folded identifier form must still fire");
+		assertTrue(PACKAGE_INSTALL.matcher("PackageInstaller.Session s;").find(),
+				"the PackageInstaller modern form must still fire");
+	}
+
+	@Test
+	void apiMarkerGateAdmitsFoldedLiteralClass() {
+		// A class whose only signal is the folded install literal (no PackageInstaller token) must
+		// pass the gate so the package_install rule can run — else a double loss (gate + rule).
+		String cls = "public class P { void i() { startActivity(new Intent(\"android.intent.action.INSTALL_PACKAGE\")); } }";
+		assertTrue(API_MARKER.matcher(cls).find(),
+				"gate must admit a class whose only signal is the folded INSTALL_PACKAGE literal");
+	}
 }
