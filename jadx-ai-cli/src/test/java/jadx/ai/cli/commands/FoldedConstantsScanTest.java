@@ -1,0 +1,141 @@
+package jadx.ai.cli.commands;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.PrintStream;
+import java.util.regex.Matcher;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import jadx.ai.cli.JadxAICLI;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Guards the {@code static final int} fold-coverage fix on three per-line Rule/Pattern sites
+ * (14th audit dimension, MATCH layer — the per-line-rule sub-surface of the fold class that
+ * batches 31/36/38 partially closed).
+ *
+ * <p>Android {@code static final int} constants fold to integer literals (javac/d8) and jadx emits
+ * the literal, not the name. Three Patterns matched only the name and so were SILENT FN (or, for
+ * ScreenshotLeak, a false-positive amplifier via a negated gate) on real decompiled output:
+ * <ul>
+ *   <li>{@link StorageScanCommand} — MODE_WORLD_READABLE(=1) / MODE_WORLD_WRITEABLE(=2) high-severity
+ *       world-readable/writable storage. Name-only → zero findings on real APKs.</li>
+ *   <li>{@link ScreenshotLeakScanCommand#LOCKSCREEN_PRIVATE} — VISIBILITY_PRIVATE(=0) /
+ *       VISIBILITY_SECRET(=-1). Used as a NEGATED gate for notification_lockscreen_leak, so a
+ *       name-only Pattern (dead on folded output) falsely flagged apps that HAD redacted.</li>
+ *   <li>{@link DynamicLoadingScanCommand#INCLUDE_CODE} — CONTEXT_INCLUDE_CODE(=1) /
+ *       CONTEXT_INCLUDE_CODE|CONTEXT_IGNORE_SECURITY(=3). Name-only → silent FN.</li>
+ * </ul>
+ *
+ * <p>The fixture {@code fold-constants.dex} was built from real Java source compiled via
+ * javac→d8→jadx, so it carries the EXACT folded forms. The package-private Patterns
+ * (LOCKSCREEN_PRIVATE, INCLUDE_CODE) are asserted directly against the folded form; StorageScan's
+ * Rules are encapsulated inside a private Rule list, so storage is verified end-to-end by running
+ * the scan and asserting the findings surface.
+ *
+ * <p><b>Value verification:</b> the jadx output corrected a subagent prediction — VISIBILITY_PRIVATE
+ * folds to {@code 0} (not 2 as predicted) and VISIBILITY_PUBLIC to {@code 1}. This is why real
+ * dex verification is required before trusting predicted fold values.
+ */
+class FoldedConstantsScanTest {
+
+	private static File dex;
+	private static String decompiled;
+
+	@BeforeAll
+	static void setup() throws Exception {
+		dex = new File("src/test/resources/samples/fold-constants.dex");
+		assertTrue(dex.exists(), "fixture missing: " + dex.getAbsolutePath());
+		// Decompile the fixture once via the real jadx so assertions run against actual output.
+		jadx.api.JadxArgs args = new jadx.api.JadxArgs();
+		args.setInputFile(dex);
+		jadx.api.JadxDecompiler d = new jadx.api.JadxDecompiler(args);
+		d.load();
+		try {
+			decompiled = d.getClasses().iterator().next().getCode();
+		} finally {
+			d.close();
+		}
+		assertTrue(decompiled != null && !decompiled.isBlank(), "fixture must decompile to code");
+	}
+
+	private static boolean matches(java.util.regex.Pattern p, String text) {
+		Matcher m = p.matcher(text);
+		return m.find();
+	}
+
+	private String runScan(String... args) {
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		PrintStream capture = new PrintStream(baos);
+		PrintStream oldOut = System.out;
+		PrintStream oldErr = System.err;
+		try {
+			System.setOut(capture);
+			System.setErr(new PrintStream(new ByteArrayOutputStream()));
+			new picocli.CommandLine(new JadxAICLI()).execute(args);
+		} finally {
+			System.setOut(oldOut);
+			System.setErr(oldErr);
+		}
+		return baos.toString();
+	}
+
+	// ---- StorageScan (Rules encapsulated; verified end-to-end) ----
+
+	@Test
+	void storageScanFlagsWorldReadableAndWritableOnFoldedLiterals() {
+		// Fixture decompiles to getSharedPreferences("p", 1) + getSharedPreferences("p2", 2) +
+		// openFileOutput("f", 1) + openOrCreateDatabase("db", 1, null). Before the fix the name-only
+		// Rules matched none of these (MODE_WORLD_READABLE/WRITEABLE identifiers absent) → zero findings.
+		String out = runScan("storage-scan", dex.getAbsolutePath());
+		assertTrue(out.contains("\"success\": true"), "scan should succeed: " + out);
+		assertTrue(out.contains("\"world_readable\""),
+				"world_readable finding must surface on the folded getSharedPreferences(\"p\", 1): " + out);
+		assertTrue(out.contains("\"world_writable\""),
+				"world_writable finding must surface on the folded getSharedPreferences(\"p2\", 2): " + out);
+	}
+
+	// ---- ScreenshotLeakScan.LOCKSCREEN_PRIVATE (package-private Pattern, asserted directly) ----
+
+	@Test
+	void screenshotLockscreenPrivateCatchesFoldedVisibilityZero() {
+		// setVisibility(0) — VISIBILITY_PRIVATE folded to 0 (NOT 2 as a subagent predicted).
+		assertTrue(decompiled.contains("setVisibility(0)"),
+				"fixture must contain setVisibility(0): " + decompiled);
+		assertTrue(matches(ScreenshotLeakScanCommand.LOCKSCREEN_PRIVATE, decompiled),
+				"LOCKSCREEN_PRIVATE must match the folded setVisibility(0)");
+	}
+
+	@Test
+	void screenshotLockscreenSecretCatchesFoldedVisibilityMinusOne() {
+		// setVisibility(-1) — VISIBILITY_SECRET folded to -1.
+		assertTrue(decompiled.contains("setVisibility(-1)"),
+				"fixture must contain setVisibility(-1): " + decompiled);
+		assertTrue(matches(ScreenshotLeakScanCommand.LOCKSCREEN_PRIVATE, decompiled),
+				"LOCKSCREEN_PRIVATE must match the folded setVisibility(-1)");
+	}
+
+	// ---- DynamicLoadingScan.INCLUDE_CODE (package-private Pattern, asserted directly) ----
+
+	@Test
+	void dynamicLoadingIncludeCodeCatchesFoldedLiteralOne() {
+		// createPackageContext("pkg", 1) — CONTEXT_INCLUDE_CODE folded to 1.
+		assertTrue(decompiled.contains("createPackageContext(\"pkg\", 1)"),
+				"fixture must contain the folded form: " + decompiled);
+		assertTrue(matches(DynamicLoadingScanCommand.INCLUDE_CODE, decompiled),
+				"INCLUDE_CODE must match the folded createPackageContext(\"pkg\", 1)");
+	}
+
+	@Test
+	void dynamicLoadingIncludeCodeCatchesFoldedCombinedThree() {
+		// createPackageContext("pkg2", 3) — CONTEXT_INCLUDE_CODE|CONTEXT_IGNORE_SECURITY folded to 3.
+		assertTrue(decompiled.contains("createPackageContext(\"pkg2\", 3)"),
+				"fixture must contain the combined folded form: " + decompiled);
+		assertTrue(matches(DynamicLoadingScanCommand.INCLUDE_CODE, decompiled),
+				"INCLUDE_CODE must match the combined createPackageContext(\"pkg2\", 3)");
+	}
+}
+

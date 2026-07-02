@@ -59,7 +59,13 @@ public class DynamicLoadingScanCommand extends AbstractCommand {
 	/** System.load("/abs/path") — but NOT System.loadLibrary("name"), which is the normal case. */
 	private static final Pattern NATIVE_LOAD_PATH = Pattern.compile("System\\.load\\s*\\(");
 
-	private static final Pattern INCLUDE_CODE = Pattern.compile("CONTEXT_INCLUDE_CODE");
+	// CONTEXT_INCLUDE_CODE = 1 (static final int, folds to literal). Verified via javac→d8→jadx:
+	// createPackageContext("pkg", CONTEXT_INCLUDE_CODE) -> createPackageContext("pkg", 1);
+	// CONTEXT_INCLUDE_CODE|CONTEXT_IGNORE_SECURITY -> createPackageContext("pkg", 3). The bare identifier
+	// never appears, so a name-only Pattern was a SILENT FN on the include_code_context finding.
+	// createPackageContext flags only accept INCLUDE_CODE(1) / IGNORE_SECURITY(2) / both(3), so a
+	// mode of 1 or 3 unambiguously includes code.
+	static final Pattern INCLUDE_CODE = Pattern.compile(			"createPackageContext\\s*\\([^,]*,\\s*(?:1|3)\\b|CONTEXT_INCLUDE_CODE");
 
 	/**
 	 * Markers that the loaded artefact comes from an attacker-influenceable location. Matched at

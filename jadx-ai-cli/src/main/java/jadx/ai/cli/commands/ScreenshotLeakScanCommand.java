@@ -141,7 +141,15 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 	 * lockscreen (only "Notification" / redacted public version shown). Package-private for testing.
 	 */
 	static final Pattern LOCKSCREEN_PRIVATE = Pattern.compile(
-			"setVisibility\\s*\\([^)]*VISIBILITY_PRIVATE|"
+			// VISIBILITY_PRIVATE = 0, VISIBILITY_SECRET = -1 (static final int, fold to literals; verified
+			// via javac→d8→jadx: builder.setVisibility(VISIBILITY_PRIVATE) -> setVisibility(0); SECRET -> -1).
+			// The bare identifiers never appear on real decompiled output, so the name-only arms were dead
+			// and this Pattern (used as a NEGATED gate for notification_lockscreen_leak) became a
+			// FALSE-POSITIVE AMPLIFIER: an app that DID setVisibility(VISIBILITY_PRIVATE) -> setVisibility(0)
+			// wasn't recognised as redacted -> falsely flagged. setVisibility only takes these 3 constants,
+			// so setVisibility(0) is unambiguously PRIVATE and setVisibility(-1) is SECRET.
+			"setVisibility\\s*\\(\\s*(?:0|-1)\\s*\\)|"
+					+ "setVisibility\\s*\\([^)]*VISIBILITY_PRIVATE|"
 					+ "setVisibility\\s*\\([^)]*VISIBILITY_SECRET|"
 					+ "setLockscreenVisibility|"
 					+ "VISIBILITY_PRIVATE|VISIBILITY_SECRET");

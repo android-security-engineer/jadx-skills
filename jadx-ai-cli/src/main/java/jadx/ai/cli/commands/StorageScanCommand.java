@@ -68,10 +68,18 @@ public class StorageScanCommand extends AbstractCommand {
 	}
 
 	private static final List<Rule> RULES = List.of(
-			new Rule("MODE_WORLD_READABLE", "world_readable", "high",
-					"MODE_WORLD_READABLE — any app on the device can read this file/prefs/db"),
-			new Rule("MODE_WORLD_WRITEABLE|MODE_WORLD_WRITABLE", "world_writable", "high",
-					"MODE_WORLD_WRITEABLE — any app on the device can overwrite this file/prefs/db"),
+			// MODE_WORLD_READABLE = 1 (static final int, folds to literal). Verified via javac→d8→jadx:
+			// openFileOutput("f", MODE_WORLD_READABLE) -> openFileOutput("f", 1); same for getSharedPreferences /
+			// openOrCreateDatabase. The bare identifier never appears in real decompiled output, so a
+			// name-only Rule was a SILENT FN on high-severity world-readable storage. Call-context arms
+			// (openFileOutput/getSharedPreferences/getDir/openOrCreateDatabase with mode 1|3) avoid false
+			// positives on a bare `1` (which is also MODE_PRIVATE). Mirrors InsecureFileIoScan's arms +
+			// adds openOrCreateDatabase (also folds, InsecureFileIoScan omits it).
+			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:1|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:1|3)\\b|getDir\\s*\\([^,]*,\\s*(?:1|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:1|3)\\b|MODE_WORLD_READABLE", "world_readable", "high",
+					"MODE_WORLD_READABLE — any app on the device can read this file/prefs/db (folds to 1)"),
+			// MODE_WORLD_WRITEABLE = 2; mode 2 (WRITABLE), 3 (READABLE|WRITABLE).
+			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:2|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:2|3)\\b|getDir\\s*\\([^,]*,\\s*(?:2|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:2|3)\\b|MODE_WORLD_WRITEABLE|MODE_WORLD_WRITABLE", "world_writable", "high",
+					"MODE_WORLD_WRITEABLE — any app on the device can overwrite this file/prefs/db (folds to 2)"),
 			new Rule("getExternalStorageDirectory\\(", "external_storage", "medium",
 					"Writes to shared external storage (world-readable on legacy, survives uninstall, outside sandbox)"),
 			new Rule("getExternalStoragePublicDirectory\\(", "external_storage", "medium",
