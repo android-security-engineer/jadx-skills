@@ -48,15 +48,25 @@ public class GraphCommand extends AbstractCommand {
 			return JsonOutput.error("MissingClass", "--class is required for " + graphType + " graph");
 		}
 
-		switch (graphType) {
-			case "call":
-				return buildCallGraph(decompiler);
-			case "inheritance":
-				return buildInheritanceGraph(decompiler);
-			case "usage":
-				return buildUsageGraph(decompiler);
-			default:
-				return JsonOutput.error("InvalidType", "Unknown graph type: " + graphType);
+		// jadx getUsed()/getUseIn()/getMethodNode() (used across the call/inheritance/usage
+		// traversals) can throw on edge-case classes — guard so the daemon/MCP/server caller
+		// gets a structured GraphBuildFailed errorType, not a crash. (MissingClass/InvalidType
+		// above stay outside the guard.)
+		try {
+			switch (graphType) {
+				case "call":
+					return buildCallGraph(decompiler);
+				case "inheritance":
+					return buildInheritanceGraph(decompiler);
+				case "usage":
+					return buildUsageGraph(decompiler);
+				default:
+					return JsonOutput.error("InvalidType", "Unknown graph type: " + graphType);
+			}
+		} catch (Exception e) {
+			String ctx = className != null ? className : "(inheritance all-classes)";
+			return JsonOutput.error("GraphBuildFailed",
+					"Failed to build " + graphType + " graph for " + ctx + ": " + e.getMessage());
 		}
 	}
 

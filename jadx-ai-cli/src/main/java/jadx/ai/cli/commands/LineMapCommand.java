@@ -70,103 +70,110 @@ public class LineMapCommand extends AbstractCommand {
 			cls = matches.get(0);
 		}
 
-		ICodeInfo codeInfo = cls.getCodeInfo();
-		LineMapResult result = new LineMapResult();
-		result.className = cls.getFullName();
+		// jadx getCodeInfo() triggers decompilation and throws JadxRuntimeException (unchecked)
+		// on malformed classes — guard so the caller gets LineMapFailed, not a crash.
+		try {
+			ICodeInfo codeInfo = cls.getCodeInfo();
+			LineMapResult result = new LineMapResult();
+			result.className = cls.getFullName();
 
-		Map<Integer, Integer> lineMapping = codeInfo.getCodeMetadata().getLineMapping();
-		result.lineMap = new ArrayList<>();
-		for (Map.Entry<Integer, Integer> entry : lineMapping.entrySet()) {
-			LineMapping lm = new LineMapping();
-			lm.decompiledLine = entry.getKey();
-			lm.sourceLine = entry.getValue();
-			result.lineMap.add(lm);
-		}
-
-		if (includeAnnotations) {
-			result.annotations = new ArrayList<>();
-			Map<Integer, ICodeAnnotation> annMap = codeInfo.getCodeMetadata().getAsMap();
-			for (Map.Entry<Integer, ICodeAnnotation> entry : annMap.entrySet()) {
-				AnnotationInfo annInfo = new AnnotationInfo();
-				annInfo.position = entry.getKey();
-				annInfo.type = entry.getValue().getAnnType().name();
-				JavaNode node = decompiler.getJavaNodeByCodeAnnotation(codeInfo, entry.getValue());
-				if (node != null) {
-					annInfo.nodeFullName = node.getFullName();
-					annInfo.nodeType = getNodeType(node);
-				}
-				result.annotations.add(annInfo);
+			Map<Integer, Integer> lineMapping = codeInfo.getCodeMetadata().getLineMapping();
+			result.lineMap = new ArrayList<>();
+			for (Map.Entry<Integer, Integer> entry : lineMapping.entrySet()) {
+				LineMapping lm = new LineMapping();
+				lm.decompiledLine = entry.getKey();
+				lm.sourceLine = entry.getValue();
+				result.lineMap.add(lm);
 			}
-		}
 
-		if (includeUsageMap) {
-			result.usageMap = new ArrayList<>();
-			Map<Integer, JavaNode> usageMap = cls.getUsageMap();
-			for (Map.Entry<Integer, JavaNode> entry : usageMap.entrySet()) {
-				UsageMapEntry e = new UsageMapEntry();
-				e.position = entry.getKey();
-				if (entry.getValue() != null) {
-					e.nodeFullName = entry.getValue().getFullName();
-					e.nodeType = getNodeType(entry.getValue());
-				}
-				result.usageMap.add(e);
-			}
-		}
-
-		if (usePlacesNode != null) {
-			JavaNode targetNode = resolveNode(cls, usePlacesNode);
-			if (targetNode != null) {
-				result.usePlaces = cls.getUsePlacesFor(codeInfo, targetNode);
-			} else {
-				result.usePlaces = new ArrayList<>();
-			}
-		}
-
-		if (sourceLine >= 0) {
-			Integer srcLine = cls.getSourceLine(sourceLine);
-			result.sourceLineResult = srcLine;
-		}
-
-		if (nodeAtPos >= 0) {
-			JavaNode node = decompiler.getJavaNodeAtPosition(codeInfo, nodeAtPos);
-			result.nodeAtPosition = buildNodeRef(node);
-			if (result.nodeAtPosition == null) {
-				result.nodeAtPosition = new NodeRef();
-			}
-		}
-
-		if (closestNodePos >= 0) {
-			JavaNode node = decompiler.getClosestJavaNode(codeInfo, closestNodePos);
-			result.closestNode = buildNodeRef(node);
-			if (result.closestNode == null) {
-				result.closestNode = new NodeRef();
-			}
-		}
-
-		if (enclosingNodePos >= 0) {
-			JavaNode node = decompiler.getEnclosingNode(codeInfo, enclosingNodePos);
-			result.enclosingNode = buildNodeRef(node);
-			if (result.enclosingNode == null) {
-				result.enclosingNode = new NodeRef();
-			}
-		}
-
-		if (annotationAtPos >= 0) {
-			ICodeAnnotation ann = cls.getAnnotationAt(annotationAtPos);
-			AnnotationAtResult annResult = new AnnotationAtResult();
-			annResult.position = annotationAtPos;
-			if (ann != null) {
-				annResult.type = ann.getAnnType().name();
-				JavaNode node = decompiler.getJavaNodeByCodeAnnotation(codeInfo, ann);
-				if (node != null) {
-					annResult.nodeFullName = node.getFullName();
-					annResult.nodeType = getNodeType(node);
+			if (includeAnnotations) {
+				result.annotations = new ArrayList<>();
+				Map<Integer, ICodeAnnotation> annMap = codeInfo.getCodeMetadata().getAsMap();
+				for (Map.Entry<Integer, ICodeAnnotation> entry : annMap.entrySet()) {
+					AnnotationInfo annInfo = new AnnotationInfo();
+					annInfo.position = entry.getKey();
+					annInfo.type = entry.getValue().getAnnType().name();
+					JavaNode node = decompiler.getJavaNodeByCodeAnnotation(codeInfo, entry.getValue());
+					if (node != null) {
+						annInfo.nodeFullName = node.getFullName();
+						annInfo.nodeType = getNodeType(node);
+					}
+					result.annotations.add(annInfo);
 				}
 			}
-			result.annotationAt = annResult;
-		}
 
-		return JsonOutput.ok(result);
+			if (includeUsageMap) {
+				result.usageMap = new ArrayList<>();
+				Map<Integer, JavaNode> usageMap = cls.getUsageMap();
+				for (Map.Entry<Integer, JavaNode> entry : usageMap.entrySet()) {
+					UsageMapEntry e = new UsageMapEntry();
+					e.position = entry.getKey();
+					if (entry.getValue() != null) {
+						e.nodeFullName = entry.getValue().getFullName();
+						e.nodeType = getNodeType(entry.getValue());
+					}
+					result.usageMap.add(e);
+				}
+			}
+
+			if (usePlacesNode != null) {
+				JavaNode targetNode = resolveNode(cls, usePlacesNode);
+				if (targetNode != null) {
+					result.usePlaces = cls.getUsePlacesFor(codeInfo, targetNode);
+				} else {
+					result.usePlaces = new ArrayList<>();
+				}
+			}
+
+			if (sourceLine >= 0) {
+				Integer srcLine = cls.getSourceLine(sourceLine);
+				result.sourceLineResult = srcLine;
+			}
+
+			if (nodeAtPos >= 0) {
+				JavaNode node = decompiler.getJavaNodeAtPosition(codeInfo, nodeAtPos);
+				result.nodeAtPosition = buildNodeRef(node);
+				if (result.nodeAtPosition == null) {
+					result.nodeAtPosition = new NodeRef();
+				}
+			}
+
+			if (closestNodePos >= 0) {
+				JavaNode node = decompiler.getClosestJavaNode(codeInfo, closestNodePos);
+				result.closestNode = buildNodeRef(node);
+				if (result.closestNode == null) {
+					result.closestNode = new NodeRef();
+				}
+			}
+
+			if (enclosingNodePos >= 0) {
+				JavaNode node = decompiler.getEnclosingNode(codeInfo, enclosingNodePos);
+				result.enclosingNode = buildNodeRef(node);
+				if (result.enclosingNode == null) {
+					result.enclosingNode = new NodeRef();
+				}
+			}
+
+			if (annotationAtPos >= 0) {
+				ICodeAnnotation ann = cls.getAnnotationAt(annotationAtPos);
+				AnnotationAtResult annResult = new AnnotationAtResult();
+				annResult.position = annotationAtPos;
+				if (ann != null) {
+					annResult.type = ann.getAnnType().name();
+					JavaNode node = decompiler.getJavaNodeByCodeAnnotation(codeInfo, ann);
+					if (node != null) {
+						annResult.nodeFullName = node.getFullName();
+						annResult.nodeType = getNodeType(node);
+					}
+				}
+				result.annotationAt = annResult;
+			}
+
+			return JsonOutput.ok(result);
+		} catch (Exception e) {
+			return JsonOutput.error("LineMapFailed",
+					"Failed to build line map for " + cls.getFullName() + ": " + e.getMessage());
+		}
 	}
 
 	private NodeRef buildNodeRef(JavaNode node) {

@@ -59,7 +59,17 @@ public class CfgCommand extends AbstractCommand {
         boolean useRegions = "region".equals(cfgType);
         boolean rawInsn = "raw".equals(cfgType);
         DotGraphUtils utils = new DotGraphUtils(useRegions, rawInsn);
-        String dotGraph = utils.dumpToString(mthNode);
+        String dotGraph;
+        // dumpToString can throw JadxRuntimeException on edge-case methods (already-
+        // processed by ensureProcessed above, but the graph walk itself can still fail);
+        // guard so the caller gets CfgFailed, not a crash.
+        try {
+            dotGraph = utils.dumpToString(mthNode);
+        } catch (Exception e) {
+            return JsonOutput.error("CfgFailed",
+                    "Failed to generate CFG for " + cls.getFullName() + "." + methodName
+                            + ": " + e.getMessage());
+        }
         if (dotGraph == null) {
             return JsonOutput.error("NoGraph", "Could not generate CFG (method may have no basic blocks)");
         }
