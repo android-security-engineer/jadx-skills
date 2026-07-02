@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Guards the 19th–22nd, 25th & 26th audit dimensions: detector patterns must match jadx-decompiled Java
+ * Guards the 19th–22nd, 25th, 26th & 27th audit dimensions: detector patterns must match jadx-decompiled Java
  * forms, not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
  * <ol>
  *   <li><b>constant folding</b> (19th) — a {@code static final String} like {@code Intent.ACTION_VIEW}
@@ -52,6 +52,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       Recovered by matching the field initializer (capturing the field name) and BINDING the name to
  *       a crypto-key sink ({@code SecretKeySpec(NAME,}), so an unrelated large byte[] (an AES S-box
  *       lookup table) in the same crypto class does not fire (FP-amplifier guard).</li>
+ *   <li><b>enum constructor argument</b> (27th) — a hardcoded key stored as an enum constant's constructor
+ *       argument {@code AES_KEY("MyEnumSecretKey...")} decompiles with the literal in the enum-constant
+ *       declaration — NOT a field {@code String KEY = "..."} (field-indirect arm misses) and NOT inside
+ *       {@code SecretKeySpec("...")} (inline arm misses — the value flows indirectly via the enum's
+ *       {@code val} field to {@code SecretKeySpec(this.val.getBytes(),...)}). Recovered by a per-line arm
+ *       matching a composite key-ish {@code NAME("≥8-char literal")}; bare {@code KEY} is excluded (a
+ *       DB-key name, not a crypto key).</li>
  * </ol>
  *
  * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
@@ -708,6 +715,41 @@ class JadxFormMismatchTest {
 			}
 		}
 		return false;
+	}
+
+	// ---- HardcodedCryptoScanCommand: enum-constructor key (27th dim: enum constant literal) ----
+	// A hardcoded key stored as an enum constant's constructor argument `AES_KEY("MyEnumSecretKey...")`
+	// decompiles with the literal in the enum-constant declaration — NOT a field `String KEY = "..."` (so
+	// the field-indirect arm misses) and NOT inside `SecretKeySpec("...")` (so the inline arm misses — the
+	// value flows indirectly via the enum's val field to `SecretKeySpec(this.val.getBytes(),...)`). jadx
+	// emits the enum constant as `NAME("literal")` on its own line. Recovered by a per-line arm matching a
+	// composite key-ish NAME("≥8-char literal"). The bare name `KEY` is excluded (`KEY("primary")` is a DB
+	// key name, not a crypto key); the CRYPTO_MARKER class gate further scopes to crypto classes. Verified
+	// via javac->d8->jadx (CryptoEnum probe).
+
+	private static final Pattern HARDCODED_SYMMETRIC_KEY = HardcodedCryptoScanCommand.HARDCODED_SYMMETRIC_KEY;
+
+	@Test
+	void enumConstructorKeyLiteralFires() {
+		// Real jadx form (CryptoEnum probe): `AES_KEY("MyEnumSecretKey12345678");` — the literal is in the
+		// enum-constant declaration. The field-indirect arm (needs `String NAME =`) and inline arm (needs the
+		// literal inside SecretKeySpec(...)) both miss it. The enum arm matches.
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    AES_KEY(\"MyEnumSecretKey12345678\");").find(),
+				"an enum constant AES_KEY(\"...\") with a key-ish name must fire (was a silent FN)");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    SECRET_KEY(\"MyHardcodedSecretKey99\");").find(),
+				"SECRET_KEY(\"...\") enum form must fire");
+	}
+
+	@Test
+	void enumConstructorKeyRejectsNonKeyishAndBareKey() {
+		// FP guard: a non-key-ish enum constant (COLOR/STATUS) and a bare `KEY("...")` must NOT fire —
+		// `KEY("primary")` is a DB/UI key name, not a crypto key. Only composite key-ish names fire.
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    COLOR(\"primary\");").find(),
+				"a COLOR enum constant must NOT fire");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    STATUS(\"active\");").find(),
+				"a STATUS enum constant must NOT fire");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    KEY(\"primary_db_key_name\");").find(),
+				"a bare KEY(\"...\") (not composite) must NOT fire — it's a DB key name, not a crypto key");
 	}
 
 	// ---- SourceQualityReportCommand.CATCH_ALL: jadx renames catch variables (22nd dim) ----

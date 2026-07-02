@@ -142,7 +142,18 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						// an EXACT key-ish token (not a substring) to avoid flagging `KEYWORDS`/`keyDesc` — the
 						// recurring .*-substring FP pattern. The CRYPTO_MARKER class gate (SecretKeySpec/Cipher)
 						// further scopes this to crypto classes. Verified via javac→d8→jadx.
-						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\b\\s*=\\s*\"[^\"]{8,}\"");
+						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\b\\s*=\\s*\"[^\"]{8,}\"|"
+						// Enum-constructor form (27th audit dim): a hardcoded key stored as an enum constant's
+						// constructor argument `AES_KEY("MyEnumSecretKey12345678")`. The literal is in the enum
+						// constant declaration (NOT a field `String KEY = "..."`, NOT a `SecretKeySpec("...")`
+						// sink), so the field-indirect arm (needs `String NAME =`) and the inline arm (needs the
+						// literal inside SecretKeySpec(...)) BOTH miss it — the value flows indirectly via the
+						// enum's `val` field to `SecretKeySpec(this.val.getBytes(), ...)`. jadx emits the enum
+						// constant as `NAME("literal")` on its own line. Matched per-line; the constant NAME must
+						// be a composite key-ish token (not bare `KEY` — `KEY("primary")` is a DB key name, not a
+						// crypto key) to avoid FP, and the CRYPTO_MARKER class gate scopes this to crypto classes.
+						// Verified via javac→d8→jadx (CryptoEnum probe).
+						+ "(?:AES_KEY|SECRET_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\s*\\(\\s*\"[^\"]{8,}\"\\s*\\)");
 	/**
 	 * Hardcoded key material as a byte-array literal or base64 string. Covers the {@code new byte[]{0x..}}
 	 * hex-literal form, the jadx-specific {@code new byte[]{(byte)0x12, (byte)0x34}} cast form (jadx casts
