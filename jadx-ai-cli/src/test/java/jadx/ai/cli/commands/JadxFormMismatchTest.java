@@ -601,4 +601,34 @@ class JadxFormMismatchTest {
 		assertEquals(0, stores,
 				"a runtime-filled read buffer must have ZERO literal stores — so the AND must not fire (FP guard)");
 	}
+
+	// ---- SourceQualityReportCommand.CATCH_ALL: jadx renames catch variables (22nd dim) ----
+	// jadx renumbers catch variables in a two-catch method: `catch (Exception e)` stays, but the SECOND
+	// `catch (Throwable t)` becomes `catch (Throwable th)`. The old exact-string check
+	// `code.contains("catch (Throwable t)")` missed the renamed form — a silent miss on the common
+	// two-catch shape. Matching the catch-all TYPE (Exception/Throwable), not the variable name, is
+	// form-stable across jadx's renumbering.
+
+	private static final Pattern CATCH_ALL = SourceQualityReportCommand.CATCH_ALL;
+
+	@Test
+	void catchAllMatchesJadxRenamedThrowableVar() {
+		// Real jadx form: the second catch variable is `th` (not `t`). The old `contains("catch (Throwable t)")`
+		// missed this; the regex matches the TYPE, not the variable name.
+		assertTrue(CATCH_ALL.matcher("        } catch (Throwable th) {").find(),
+				"a jadx-renamed `catch (Throwable th)` must fire (the old exact-string check missed it)");
+		assertTrue(CATCH_ALL.matcher("        } catch (Exception e) {").find(),
+				"the standard `catch (Exception e)` form must fire");
+		assertTrue(CATCH_ALL.matcher("        } catch (Exception e2) {").find(),
+				"a jadx-renumbered `catch (Exception e2)` must fire");
+	}
+
+	@Test
+	void catchAllRejectsSpecificExceptionTypes() {
+		// A specific catch (IOException/NullPointerException) is NOT a catch-all — the quality rule
+		// targets overly-broad Exception/Throwable handlers. The type word-boundary (\\b after the type)
+		// ensures `Exception` is whole, but `IOException` does NOT match (it's a different type).
+		assertFalse(CATCH_ALL.matcher("        } catch (IOException e) {").find(),
+				"a specific `catch (IOException e)` must NOT fire the catch-all rule (it's specific, not broad)");
+	}
 }

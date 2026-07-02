@@ -29,6 +29,18 @@ public class SourceQualityReportCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum findings per category", defaultValue = "100")
 	protected int limit = 100;
 
+	/**
+	 * Catch-all exception handler — {@code catch (Exception ...)} / {@code catch (Throwable ...)}.
+	 * A regex (not a literal contains()) because jadx renames catch variables ({@code e} -> {@code e2}/
+	 * {@code th}, {@code Throwable t} -> {@code Throwable th}) and the exact-string check
+	 * {@code "catch (Exception e)"} / {@code "catch (Throwable t)"} missed the renamed form — a silent
+	 * miss on the common two-catch shape (verified via javac→d8→jadx: the second catch variable becomes
+	 * {@code th}). Matching the catch-all TYPE is form-stable across jadx's variable renumbering.
+	 * Package-private for testing (22nd audit dimension).
+	 */
+	static final java.util.regex.Pattern CATCH_ALL = java.util.regex.Pattern.compile(
+			"catch\\s*\\(\\s*(?:Exception|Throwable)\\b");
+
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
 		this.packageFilter = (String) args.get("package");
@@ -78,8 +90,10 @@ public class SourceQualityReportCommand extends AbstractCommand {
 			// Check for obfuscation
 			boolean isObfuscated = isObfuscatedName(fullName) || code.contains(".a.") || code.contains(".b.");
 
-			// Check for catch-all exception handling
-			boolean hasCatchAll = code.contains("catch (Exception e)") || code.contains("catch (Throwable t)");
+			// Check for catch-all exception handling. See {@link #CATCH_ALL} for why this is a regex
+			// (not a literal contains()) — jadx renames catch variables and the exact-string check missed
+			// the renamed form. (22nd audit dimension.)
+			boolean hasCatchAll = CATCH_ALL.matcher(code).find();
 
 			// Count methods
 			String[] lines = code.split("\n", -1);
