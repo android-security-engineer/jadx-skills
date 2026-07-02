@@ -106,6 +106,15 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 					// Matching the folded system-action literal in a .equals(...) call catches the branch
 					// regardless of which line getAction() landed on. (19th audit dimension.)
 					+ "\\.equals\\s*\\(\\s*\"android\\.intent\\.action\\.");
+
+	/**
+	 * Captures the local variable an Intent action is assigned to: {@code <var> = ...getAction();}. jadx
+	 * keeps the assignment on its own line and the {@code if (... <var>.equals("..."))} branch on another,
+	 * so per-line {@code getAction().equals} misses the branch. The captured variable name ties the two
+	 * lines together — only a branch on <em>that</em> variable (not an unrelated {@code tag.equals("X")})
+	 * is treated as action dispatch. Package-private.
+	 */
+	static final Pattern ACTION_LOCAL = Pattern.compile("\\b([A-Za-z_]\\w*)\\s*=\\s*[^;]*getAction\\s*\\(\\s*\\)");
 	/**
 	 * IPC-source markers (Intent/Bundle extras) matched at CLASS scope. jadx decompiles the source
 	 * extraction and the SQL sink on separate lines ({@code String n = getIntent().getStringExtra("n");}
@@ -229,6 +238,35 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 										+ "use parameterized queries (selectionArgs) instead of string "
 										+ "concatenation; never feed Intent extras into a SQL sink"));
 						highSeverityCount++;
+						break;
+					}
+				}
+			}
+
+			// Cross-line getAction→equals (custom action): jadx merges a null guard with the equals check
+			// into `if (action != null && action.equals("com.example.X"))` while keeping `getAction()` on
+			// the assignment line (`String action = ...getAction();`) — so the same-line UNVALIDATED_ACTION
+			// arms miss the if-line, and the folded-system-action arm only matches android.intent.action.*
+			// (not a custom action). A custom action dispatched this way was a silent FN (info). Recover it
+			// by capturing the local that getAction() was assigned to, then looking for a branch on
+			// <that local>.equals("...") — tying the two lines together so a class that merely logs
+			// getAction() and does an unrelated tag.equals is NOT flagged. ONE/class. (20th audit dimension.)
+			if (findings.size() < limit && !reportedKinds.contains("unvalidated_intent_action")) {
+				java.util.regex.Matcher am = ACTION_LOCAL.matcher(code);
+				while (am.find()) {
+					String varName = am.group(1);
+					java.util.regex.Pattern branchOnVar = java.util.regex.Pattern.compile(
+							"if\\s*\\([^)]*\\b" + java.util.regex.Pattern.quote(varName)
+									+ "\\.equals\\s*\\(\\s*\"[^\"]+\"\\s*\\)");
+					for (int i = 0; i < lines.length; i++) {
+						if (branchOnVar.matcher(lines[i]).find()) {
+							findings.add(finding("unvalidated_intent_action", "info", fullName, i + 1,
+									"Intent action used for branching — ensure all action strings are validated "
+											+ "against a whitelist; an attacker can set any action string"));
+							break;
+						}
+					}
+					if (reportedKinds.contains("unvalidated_intent_action")) {
 						break;
 					}
 				}

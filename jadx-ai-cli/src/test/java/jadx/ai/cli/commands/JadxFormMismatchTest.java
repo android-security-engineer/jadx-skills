@@ -1,24 +1,33 @@
 package jadx.ai.cli.commands;
 
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Guards the 19th audit dimension: detector patterns must match jadx-decompiled Java forms, not
- * hand-written source forms. jadx/d8 reshape code in three lossy ways that break naive patterns:
+ * Guards the 19th & 20th audit dimensions: detector patterns must match jadx-decompiled Java forms,
+ * not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
  * <ol>
- *   <li><b>constant folding</b> — a {@code static final String} like {@code Intent.ACTION_VIEW}
- *       folds to its literal {@code "android.intent.action.VIEW"}; the identifier vanishes.</li>
- *   <li><b>literal widening</b> — an {@code int} literal passed to a {@code long} parameter
+ *   <li><b>constant folding</b> (19th) — a {@code static final String} like {@code Intent.ACTION_VIEW}
+ *       folds to its literal {@code "android.intent.action.VIEW"}; a {@code static final int} like
+ *       {@code Authenticators.BIOMETRIC_WEAK} folds to {@code 255}; the identifier vanishes.</li>
+ *   <li><b>literal widening</b> (19th) — an {@code int} literal passed to a {@code long} parameter
  *       (OkHttp {@code connectTimeout(long, TimeUnit)}) is promoted to {@code 5L}; a bare
  *       {@code [0-9]+} before the comma no longer matches.</li>
- *   <li><b>chain splitting + variable rename</b> — {@code Uri u = Uri.parse(x); u.getScheme();}
+ *   <li><b>chain splitting + variable rename</b> (19th) — {@code Uri u = Uri.parse(x); u.getScheme();}
  *       decompiles as two lines with the local renamed to {@code uri}; a same-line
  *       "Uri.parse + contains('scheme')" check never fires on the split form.</li>
+ *   <li><b>compound-assignment elimination</b> (19th) — {@code arr[i] ^= key[j]} is rewritten as
+ *       {@code arr[i] = (byte)(arr[i] ^ key[...])}; the {@code ^=} arm is dead on decompiled code.</li>
+ *   <li><b>control-flow merge</b> (20th) — jadx merges a null guard with an equals check into one
+ *       short-circuited {@code if (a != null && a.equals("..."))} line, keeping {@code getAction()}
+ *       on the separate assignment line; a same-line {@code getAction().equals} arm misses the branch.
+ *       Tied back together by capturing the local {@code getAction()} was assigned to.</li>
  * </ol>
  *
  * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
@@ -410,5 +419,72 @@ class JadxFormMismatchTest {
 		// (Deliberately absent from the numeric arm: only 255/32768 are weak/credential.)
 		assertFalse(WEAK_CLASS.matcher("int r = bm.canAuthenticate(15);").find(),
 				"canAuthenticate(15) is BIOMETRIC_STRONG (Class-3) — must NOT fire the weak rule");
+	}
+
+	// ---- TrustBoundaryScanCommand: cross-line getAction→equals (20th dim: control-flow merge) ----
+	// jadx merges `String a = getAction(); if (a == null) return; if (a.equals("com.example.X")) ...`
+	// into `String a = ...getAction(); if (a != null && a.equals("com.example.X"))` — getAction() lands
+	// on the assignment line, the .equals branch on the if line, so the same-line UNVALIDATED_ACTION arm
+	// misses it, and the folded-system-action arm only matches android.intent.action.* (not a custom
+	// action). The fix ties the two lines via the local variable name getAction() was assigned to.
+
+	private static final Pattern ACTION_LOCAL = TrustBoundaryScanCommand.ACTION_LOCAL;
+
+	@Test
+	void actionLocalCapturesFoldedAssignmentVar() {
+		// Real jadx form: `String action = intent.getAction();` then a separate `if (action != null && ...)`.
+		// ACTION_LOCAL captures the assigned local ("action") so a branch on <that var>.equals("...")
+		// can be detected on a different line. Identifier form (a real local) is the decompiled shape —
+		// jadx does NOT rename it to a generic name when the source local is a real variable.
+		Matcher m = ACTION_LOCAL.matcher(
+				"        String action = intent.getAction();");
+		assertTrue(m.find(), "ACTION_LOCAL must capture the local assigned getAction()");
+		assertEquals("action", m.group(1),
+				"the captured group must be the local variable name");
+	}
+
+	@Test
+	void actionLocalFieldAssignmentCaptures() {
+		// `this.action = getAction()` and `action = intent.getAction()` both captured.
+		Matcher m = ACTION_LOCAL.matcher("        this.action = intent.getAction();");
+		assertTrue(m.find());
+		assertEquals("action", m.group(1));
+	}
+
+	@Test
+	void branchOnCapturedActionVarFires() {
+		// The cross-line dispatch: ACTION_LOCAL captured "action", then a branch line
+		// `if (action != null && action.equals("com.example.MY_CUSTOM_ACTION"))` must match the
+		// dynamically-built `if (... <var>.equals("..."))` pattern (this mirrors execute()'s logic).
+		String varName = "action";
+		Pattern branchOnVar = Pattern.compile(
+				"if\\s*\\([^)]*\\b" + Pattern.quote(varName) + "\\.equals\\s*\\(\\s*\"[^\"]+\"\\s*\\)");
+		assertTrue(branchOnVar.matcher(
+				"        if (action != null && action.equals(\"com.example.MY_CUSTOM_ACTION\")) {").find(),
+				"the null-guard-merged branch on the captured action var must fire (was a silent FN)");
+		assertTrue(branchOnVar.matcher("        if (action.equals(\"com.example.X\")) {").find(),
+				"the same-line branch on the captured action var must also fire");
+	}
+
+	@Test
+	void branchOnUnrelatedVarDoesNotFire() {
+		// A class that logs getAction() and branches on an UNRELATED local (e.g. `tag.equals("DEBUG")`)
+		// must NOT fire — the var-name binding ensures only a branch on the action local counts.
+		// ACTION_LOCAL captures "action" (the getAction local); a branch on "tag" must not match the
+		// action-var branch pattern.
+		String varName = "action";
+		Pattern branchOnVar = Pattern.compile(
+				"if\\s*\\([^)]*\\b" + Pattern.quote(varName) + "\\.equals\\s*\\(\\s*\"[^\"]+\"\\s*\\)");
+		assertFalse(branchOnVar.matcher("        if (tag.equals(\"DEBUG\")) {").find(),
+				"a branch on a non-action local (tag) must not fire the action-dispatch rule (FP guard)");
+	}
+
+	@Test
+	void actionLocalDoesNotMatchBareGetActionCall() {
+		// A bare getAction() call NOT assigned to a local (e.g. `log(intent.getAction());`) must not
+		// capture a spurious local — there is no assignment, so ACTION_LOCAL must not match. This is the
+		// FP case: a class that merely logs getAction() and does an unrelated tag.equals must not fire.
+		assertFalse(ACTION_LOCAL.matcher("        log(intent.getAction());").find(),
+				"a bare getAction() call with no assignment must not capture a local (FP guard)");
 	}
 }
