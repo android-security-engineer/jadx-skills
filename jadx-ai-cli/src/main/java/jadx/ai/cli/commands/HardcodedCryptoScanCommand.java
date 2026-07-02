@@ -158,6 +158,31 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 					+ "\"[A-Za-z0-9+/]{20,}={0,2}\"\\s*.*SecretKeySpec|"
 					+ "keyBytes\\s*=\\s*\"[^\"]+\"|"
 					+ "KEY_BYTES\\s*=\\s*(new\\s+byte|\"[^\"]+\")");
+
+	/**
+	 * Sized-array + element-wise literal fill — jadx's decompiled form of a hardcoded byte key written as
+	 * {@code byte[] key = new byte[16]; key[0]=0x41; key[1]=0x42; ...}. jadx renames the local to
+	 * {@code bArr} (so the name-gated source-line arm of {@link #HARDCODED_SYMMETRIC_KEY} misses), the
+	 * array has no {@code \{} body (so {@link #HARDCODED_KEY_BYTES}'s {@code byte\\[\\]\\s*\\{} arm misses),
+	 * and the sink {@code new SecretKeySpec(bArr, "AES")} has no literal (so the inline arm misses) — a
+	 * silent FN on a high-severity hardcoded key. The form-stable signal is the SIZED allocation
+	 * ({@code new byte[16/24/32]} — the AES key lengths) paired with MULTIPLE element-wise literal stores
+	 * ({@code bArr[0] = 65; bArr[1] = 66; ...}). Used at class scope alongside a {@code SecretKeySpec}/
+	 * {@code Cipher.init} sink precondition (the {@link #CRYPTO_MARKER} gate already ensures a crypto
+	 * class). The ≥2 element-store floor distinguishes a hardcoded key from a runtime-filled read buffer
+	 * ({@code new byte[16]; in.read(bArr);} has zero literal stores). Package-private (21st audit dim).
+	 */
+	static final Pattern SIZED_KEY_ARRAY_DECL = Pattern.compile(
+			"new\\s+byte\\s*\\[\\s*(?:16|24|32)\\s*\\]");
+	static final Pattern ELEMENT_LITERAL_STORE = Pattern.compile(
+			"\\b\\w+\\s*\\[\\s*\\d+\\s*\\]\\s*=\\s*(?:0x[0-9a-fA-F]+|\\d+\\s*;)");
+	/**
+	 * Crypto sink that consumes a byte[] key — the use site that makes a sized+filled array a KEY (not a
+	 * generic buffer). {@code SecretKeySpec(...)} / {@code Cipher.init(..., key)} / {@code Mac.init(...)}.
+	 * Class-scope precondition for {@link #SIZED_KEY_ARRAY_DECL}+{@link #ELEMENT_LITERAL_STORE}. Package-private.
+	 */
+	static final Pattern CRYPTO_KEY_SINK = Pattern.compile(
+			"SecretKeySpec\\s*\\(|Cipher\\.getInstance|\\.init\\s*\\(|Mac\\.getInstance|KeyGenerator");
 	/**
 	 * Hardcoded GCM nonce. The inline {@code GCMParameterSpec(bits, "...")} arm allows an optional
 	 * {@code (} after the comma: when the nonce is assembled via StringBuilder.append(...).append(...)
@@ -270,6 +295,40 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						}
 						break;
 					}
+				}
+			}
+
+			// Cross-line sized-array+element-fill hardcoded key (21st audit dimension): a key written as
+			// `byte[] key = new byte[16]; key[0]=0x41; key[1]=0x42; ...; new SecretKeySpec(key, "AES")`
+			// decompiles as `byte[] bArr = new byte[16]; bArr[0]=65; bArr[1]=66; ...; new SecretKeySpec(bArr, "AES")`.
+			// jadx renames the local (bArr — name-gated arm misses), the array has no `{` body
+			// (HARDCODED_KEY_BYTES arm misses), and the sink line has no literal (inline arm misses) — a
+			// silent FN on a high-severity hardcoded key. Recover via class-scope AND: a crypto key sink
+			// (SecretKeySpec/Cipher.init/Mac.init) ∧ a sized new byte[16|24|32] allocation (AES key lengths)
+			// ∧ ≥2 element-wise literal stores (the fill that makes it hardcoded, distinguishing a runtime
+			// read buffer `in.read(buf)` which has zero literal stores). ONE/class. (21st audit dimension.)
+			if (findings.size() < limit
+					&& !reportedKinds.contains("hardcoded_key_bytes")
+					&& !reportedKinds.contains("hardcoded_symmetric_key")
+					&& CRYPTO_KEY_SINK.matcher(code).find()
+					&& SIZED_KEY_ARRAY_DECL.matcher(code).find()) {
+				int storeCount = 0;
+				int firstStoreLine = 0;
+				for (int i = 0; i < lines.length; i++) {
+					if (ELEMENT_LITERAL_STORE.matcher(lines[i]).find()) {
+						if (storeCount == 0) {
+							firstStoreLine = i + 1;
+						}
+						storeCount++;
+					}
+				}
+				if (storeCount >= 2) {
+					findings.add(finding("hardcoded_key_bytes", "high", fullName, firstStoreLine,
+							"Hardcoded key material assembled via sized byte[] + element-wise literal "
+									+ "stores — extractable from decompiled code; use Android Keystore or "
+									+ "secure key derivation"));
+					highSeverityCount++;
+					hasHardcodedKey = true;
 				}
 			}
 		}

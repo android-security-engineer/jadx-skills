@@ -10,8 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Guards the 19th & 20th audit dimensions: detector patterns must match jadx-decompiled Java forms,
- * not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
+ * Guards the 19th, 20th & 21st audit dimensions: detector patterns must match jadx-decompiled Java
+ * forms, not hand-written source forms. jadx/d8 reshape code in lossy ways that break naive patterns:
  * <ol>
  *   <li><b>constant folding</b> (19th) — a {@code static final String} like {@code Intent.ACTION_VIEW}
  *       folds to its literal {@code "android.intent.action.VIEW"}; a {@code static final int} like
@@ -28,6 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       short-circuited {@code if (a != null && a.equals("..."))} line, keeping {@code getAction()}
  *       on the separate assignment line; a same-line {@code getAction().equals} arm misses the branch.
  *       Tied back together by capturing the local {@code getAction()} was assigned to.</li>
+ *   <li><b>variable rename + sized-array fill</b> (21st) — a hardcoded key written as
+ *       {@code byte[] key = new byte[16]; key[0]=0x41;...} decompiles as
+ *       {@code byte[] bArr = new byte[16]; bArr[0]=65;...} — jadx renames the local (name-gated arm
+ *       misses), the array has no {@code \{} body (literal-arm misses), the sink has no literal
+ *       (inline arm misses). Recovered via class-scope AND of crypto sink ∧ sized new byte[16|24|32]
+ *       ∧ ≥2 element literal stores.</li>
  * </ol>
  *
  * <p>Each test feeds the <em>real jadx-decompiled string</em> (verified via javac→d8→jadx probes,
@@ -486,5 +492,113 @@ class JadxFormMismatchTest {
 		// FP case: a class that merely logs getAction() and does an unrelated tag.equals must not fire.
 		assertFalse(ACTION_LOCAL.matcher("        log(intent.getAction());").find(),
 				"a bare getAction() call with no assignment must not capture a local (FP guard)");
+	}
+
+	// ---- HardcodedCryptoScanCommand: sized byte[] + element-wise fill (21st dim: cast/rename) ----
+	// A hardcoded key written as `byte[] key = new byte[16]; key[0]=0x41; ...` decompiles as
+	// `byte[] bArr = new byte[16]; bArr[0]=65; ...; new SecretKeySpec(bArr, "AES")` — jadx renames the
+	// local (bArr, so the name-gated arm misses), the array has no `{` body (HARDCODED_KEY_BYTES arm
+	// misses), the sink has no literal (inline arm misses) → silent FN on a high-severity hardcoded key.
+	// Recovered via class-scope AND: crypto key sink ∧ sized new byte[16|24|32] ∧ ≥2 element literal stores.
+
+	private static final Pattern SIZED_KEY_ARRAY_DECL = HardcodedCryptoScanCommand.SIZED_KEY_ARRAY_DECL;
+	private static final Pattern ELEMENT_LITERAL_STORE = HardcodedCryptoScanCommand.ELEMENT_LITERAL_STORE;
+	private static final Pattern CRYPTO_KEY_SINK = HardcodedCryptoScanCommand.CRYPTO_KEY_SINK;
+
+	@Test
+	void sizedKeyArrayDeclMatchesAesLengths() {
+		// jadx emits `new byte[16]` (sized, no `{` body) for a 128-bit AES key filled element-wise.
+		assertTrue(SIZED_KEY_ARRAY_DECL.matcher("        byte[] bArr = new byte[16];").find(),
+				"a sized new byte[16] (128-bit AES key) must match the decl signal");
+		assertTrue(SIZED_KEY_ARRAY_DECL.matcher("        byte[] bArr = new byte[32];").find(),
+				"a sized new byte[32] (256-bit AES key) must match");
+	}
+
+	@Test
+	void sizedKeyArrayDeclRejectsNonAesLength() {
+		// 8 bytes is not a valid AES key length — a sized byte[8] is a generic buffer, not a key.
+		assertFalse(SIZED_KEY_ARRAY_DECL.matcher("        byte[] buf = new byte[8];").find(),
+				"a non-AES-length new byte[8] must not match the key-array signal (length gate)");
+		assertFalse(SIZED_KEY_ARRAY_DECL.matcher("        byte[] buf = new byte[1024];").find(),
+				"a read-buffer new byte[1024] must not match");
+	}
+
+	@Test
+	void elementLiteralStoreMatchesJadxDecimalForm() {
+		// jadx emits byte values <128 as bare decimals (no 0x, no (byte) cast): `bArr[0] = 65;`.
+		assertTrue(ELEMENT_LITERAL_STORE.matcher("        bArr[0] = 65;").find(),
+				"jadx's decimal element store `bArr[0] = 65;` must match (was a silent FN signal)");
+		assertTrue(ELEMENT_LITERAL_STORE.matcher("        bArr[1] = 0x42;").find(),
+				"a hex element store must match");
+	}
+
+	@Test
+	void elementLiteralStoreRejectsRuntimeFill() {
+		// `in.read(bArr)` and `bArr[i] = (byte) in.read()` are runtime fills, not literal stores — the
+		// pattern must not fire on them (this is what distinguishes a hardcoded key from a read buffer).
+		assertFalse(ELEMENT_LITERAL_STORE.matcher("        inputStream.read(bArr);").find(),
+				"a runtime in.read(bArr) must not match the literal-store signal");
+	}
+
+	@Test
+	void cryptoKeySinkMatchesSecretKeySpec() {
+		// The sink that consumes the byte[] as a key — required so a sized+filled array in a non-crypto
+		// class is not flagged.
+		assertTrue(CRYPTO_KEY_SINK.matcher("        return new SecretKeySpec(bArr, \"AES\");").find(),
+				"new SecretKeySpec(...) must match the crypto key sink");
+	}
+
+	@Test
+	void sizedFillKeyEndToEndClassScopeAndFires() {
+		// The full real jadx-decompiled class: sized byte[16] + 3 element literal stores + SecretKeySpec
+		// sink. The cross-line AND (sink ∧ decl ∧ ≥2 stores) must classify this as a hardcoded key.
+		// (Mirrors execute()'s class-scope logic; the per-line rules miss every line of this class.)
+		String decompiledClass = "public class HcProbe {\n"
+				+ "    public SecretKeySpec getKey() {\n"
+				+ "        byte[] bArr = new byte[16];\n"
+				+ "        bArr[0] = 65;\n"
+				+ "        bArr[1] = 66;\n"
+				+ "        bArr[2] = 67;\n"
+				+ "        for (int i = 3; i < 16; i++) { bArr[i] = (byte) i; }\n"
+				+ "        return new SecretKeySpec(bArr, \"AES\");\n"
+				+ "    }\n"
+				+ "}";
+		assertTrue(CRYPTO_KEY_SINK.matcher(decompiledClass).find(), "class has a SecretKeySpec sink");
+		assertTrue(SIZED_KEY_ARRAY_DECL.matcher(decompiledClass).find(), "class has a sized new byte[16]");
+		int stores = 0;
+		for (String line : decompiledClass.split("\n")) {
+			if (ELEMENT_LITERAL_STORE.matcher(line).find()) {
+				stores++;
+			}
+		}
+		assertTrue(stores >= 2,
+				"class has ≥2 element literal stores (got " + stores + ") — the hardcoded-fill signal");
+	}
+
+	@Test
+	void sizedBufferWithoutLiteralFillDoesNotFire() {
+		// FP guard: a class with a sized byte[16] + SecretKeySpec sink but where the array is filled at
+		// RUNTIME (in.read) has zero literal stores → must NOT satisfy the AND. This is the read-buffer
+		// case that distinguishes a hardcoded key from a runtime-filled key.
+		String decompiledClass = "public class HcFp {\n"
+				+ "    public byte[] readKey(InputStream in) throws Exception {\n"
+				+ "        byte[] bArr = new byte[16];\n"
+				+ "        in.read(bArr);\n"
+				+ "        return bArr;\n"
+				+ "    }\n"
+				+ "    public SecretKeySpec mk() throws Exception {\n"
+				+ "        return new SecretKeySpec(readKey(System.in), \"AES\");\n"
+				+ "    }\n"
+				+ "}";
+		assertTrue(CRYPTO_KEY_SINK.matcher(decompiledClass).find(), "has a sink (true)");
+		assertTrue(SIZED_KEY_ARRAY_DECL.matcher(decompiledClass).find(), "has a sized byte[16] (true)");
+		int stores = 0;
+		for (String line : decompiledClass.split("\n")) {
+			if (ELEMENT_LITERAL_STORE.matcher(line).find()) {
+				stores++;
+			}
+		}
+		assertEquals(0, stores,
+				"a runtime-filled read buffer must have ZERO literal stores — so the AND must not fire (FP guard)");
 	}
 }
