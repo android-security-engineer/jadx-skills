@@ -56,11 +56,20 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum number of findings", defaultValue = "200")
 	protected int limit = 200;
 
-	/** Gate: only scan classes with encryption markers. */
-	private static final Pattern ENCRYPT_MARKER = Pattern.compile(
+	/**
+	 * Gate: only scan classes with encryption markers. Package-private for testing (the array-XOR
+	 * arm is the 19th-dimension fix the test pins).
+	 */
+	static final Pattern ENCRYPT_MARKER = Pattern.compile(
 			"encrypt|decrypt|cipher|Cipher|crypto|Crypto|XOR|xor|"
-					+ "RC4|DES|DESede|SSL|TLS|padding|Padding|"
-					+ "0x[0-9a-fA-F]|\\^\\s*0x|\\^\\s*key");
+					+ "RC4|rc4|DES|DESede|SSL|TLS|padding|Padding|"
+					+ "0x[0-9a-fA-F]|\\^\\s*0x|\\^\\s*key|"
+					// Array-element XOR is itself a crypto signal: an XOR stream-cipher loop
+					// (arr[i] ^= key[j]) decompiles as `arr[i] = (byte)(arr[i] ^ key[...])`, where the
+					// method name often carries no encrypt/xor/rc4 token (e.g. `decryptData`/`process`).
+					// Without this arm the gate rejects the whole class, so XOR_ENCRYPTION never runs.
+					// (19th audit dimension: gate must admit folded/renamed forms.)
+					+ "\\]\\s*\\^\\s*\\w");
 
 	private static final Pattern CUSTOM_ENCRYPTION = Pattern.compile(
 			"private.*encrypt\\s*\\(|public.*encrypt\\s*\\(|"
@@ -72,12 +81,23 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 	 * routine ({@code xorEncrypt}/{@code XORCipher}) and byte-cast ({@code (byte)(a ^ b)}) forms.
 	 * Also matches the array-index self-XOR {@code arr[i] ^= key[j]} — the most common decompiled
 	 * shape of an XOR stream-cipher loop, which the {@code byte.*\^.*byte} term missed. Package-private.
+	 *
+	 * <p>The {@code \]\s*\^\s*\w} arm matches jadx's REWRITTEN form of {@code arr[i] ^= key[j]}.
+	 * Verified against real javac&#8594;d8&#8594;jadx output: jadx eliminates the compound-assignment
+	 * {@code ^=} and rewrites it as a normal assignment with an explicit cast —
+	 * {@code bArr3[i] = (byte) (bArr3[i] ^ bArr2[i % bArr2.length]);} (byte loop) and
+	 * {@code iArr[i] = this.state[i2] ^ iArr[i];} (int RC4-style swap). The existing {@code ^=} arm
+	 * is therefore dead on real decompiled code; {@code \]\s*\^\s*\w} anchors on
+	 * "] ^ &lt;word&gt;" — an array element participating in an XOR, the form-stable signal of an XOR
+	 * stream-cipher loop once the {@code ^=} and variable names are gone. The {@code ^=} arm is kept
+	 * for non-d8/un-optimized decompilers that preserve compound assignment. (19th audit dimension.)
 	 */
 	static final Pattern XOR_ENCRYPTION = Pattern.compile(
 			"\\^\\s*0x[0-9a-fA-F]|\\^\\s*key\\b|\\^\\s*secretKey|"
 					+ "XOR.*encrypt|xorEncrypt|XORCipher|"
 					+ "simpleXor|\\^\\s*\\(\\s*byte|byte.*\\^.*byte|"
-					+ "\\b\\w+\\s*\\[[^]]*\\]\\s*\\^=");
+					+ "\\b\\w+\\s*\\[[^]]*\\]\\s*\\^=|"
+					+ "\\]\\s*\\^\\s*\\w");
 	private static final Pattern RC4_USAGE = Pattern.compile(
 			"RC4|ARCFOUR|Arcfour|rc4|RC4Cipher|"
 					+ "\"RC4\"|ARC4");

@@ -87,10 +87,25 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 					+ "Bundle.*(?:isAdmin|isRoot|role|permission|auth_level)|"
 					+ "bundle\\.getBoolean.*(?:admin|root|auth|role)|"
 					+ "bundle\\.getString.*(?:role|permission|auth_level)");
-	private static final Pattern UNVALIDATED_ACTION = Pattern.compile(
+	/**
+	 * Unvalidated Intent action branching — the app branches on {@code intent.getAction()} without a
+	 * default/else rejecting unknown actions, so a crafted action can reach a privileged path. The
+	 * first four arms match the same-line {@code getAction().equals(...)}/if/switch forms. The last
+	 * arm matches jadx's folded+split form: {@code Intent.ACTION_VIEW} folds to
+	 * {@code "android.intent.action.VIEW"} and jadx splits {@code String a = getAction(); if(a.equals(X))}
+	 * across two lines, so {@code getAction().equals} (same-line) misses the if-line. Package-private
+	 * for testing (19th audit dimension).
+	 */
+	static final Pattern UNVALIDATED_ACTION = Pattern.compile(
 			"getAction\\s*\\(\\)\\s*\\.equals|getAction.*equalsIgnoreCase|"
 					+ "ACTION_.*equals.*getAction|"
-					+ "if\\s*\\(.*getAction\\s*\\(\\)|switch\\s*\\(.*getAction");
+					+ "if\\s*\\(.*getAction\\s*\\(\\)|switch\\s*\\(.*getAction|"
+					// jadx folds Intent.ACTION_VIEW (compile-time String const) to the literal
+					// "android.intent.action.VIEW", and SPLITS `String a = intent.getAction(); if(a.equals(X))`
+					// across two lines — so getAction().equals (same-line) misses the if-line entirely.
+					// Matching the folded system-action literal in a .equals(...) call catches the branch
+					// regardless of which line getAction() landed on. (19th audit dimension.)
+					+ "\\.equals\\s*\\(\\s*\"android\\.intent\\.action\\.");
 	/**
 	 * IPC-source markers (Intent/Bundle extras) matched at CLASS scope. jadx decompiles the source
 	 * extraction and the SQL sink on separate lines ({@code String n = getIntent().getStringExtra("n");}

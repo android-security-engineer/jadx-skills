@@ -195,4 +195,101 @@ class JadxFormMismatchTest {
 		assertTrue(jadx.ai.cli.commands.DeeplinkScanCommand.DEEPLINK_MARKER.matcher(uriOnlyClass).find(),
 				"gate must admit a Uri.parse-only class so the uri_parse_deeplink finding is reachable");
 	}
+
+	// ---- UnsafeEncryptionScanCommand.XOR_ENCRYPTION: ^= rewritten to = (byte)(... ^ ...) ----
+
+	private static final Pattern XOR_ENCRYPTION = UnsafeEncryptionScanCommand.XOR_ENCRYPTION;
+
+	@Test
+	void xorRewrittenByteCastFormFires() {
+		// Real jadx form: `out[i] ^= key[i % key.length]` -> `bArr3[i] = (byte) (bArr3[i] ^ bArr2[i % bArr2.length]);`.
+		// jadx ELIMINATES the compound `^=` (so the `\\^=` arm is dead on real decompiled code) and
+		// renames both arrays (so `\\^\\s*key` and `byte.*\\^.*byte` miss). The form-stable signal is
+		// an array element participating in an XOR: "] ^ <word>".
+		assertTrue(XOR_ENCRYPTION.matcher(
+				"bArr3[i] = (byte) (bArr3[i] ^ bArr2[i % bArr2.length]);").find(),
+				"a rewritten XOR stream-cipher loop — the real decompiled form — must fire (was a silent FN)");
+	}
+
+	@Test
+	void xorRewrittenIntSwapFormFires() {
+		// Real jadx form: `state[i] ^= state[j]` (RC4-style int swap) ->
+		// `iArr[i] = this.state[i2] ^ iArr[i];`. The `^` is between two array-element reads.
+		assertTrue(XOR_ENCRYPTION.matcher(
+				"iArr[i] = this.state[i2] ^ iArr[i];").find(),
+				"a rewritten int-array XOR swap — the real decompiled RC4 form — must fire");
+	}
+
+	@Test
+	void xorCompoundAssignFormStillFires() {
+		// Un-optimized decompilers (or non-d8) keep `^=`; that arm must still fire.
+		assertTrue(XOR_ENCRYPTION.matcher("out[i] ^= key[i];").find(),
+				"the un-rewritten ^= form must still fire");
+	}
+
+	@Test
+	void xorLiteralKeyFormStillFires() {
+		assertTrue(XOR_ENCRYPTION.matcher("b = b ^ 0x5A;").find(),
+				"the literal-key XOR form must still fire");
+	}
+
+	// ---- UnsafeEncryptionScanCommand.ENCRYPT_MARKER gate: must admit array-XOR classes ----
+
+	@Test
+	void encryptMarkerGateAdmitsArrayXorClass() {
+		// An XOR stream-cipher loop whose method name carries no encrypt/xor/rc4 token (e.g.
+		// `decryptData`, `process`) decompiles as `arr[i] = (byte)(arr[i] ^ key[...])`. Before the
+		// fix the gate (identifier arms only) rejected the WHOLE class, so XOR_ENCRYPTION never ran
+		// — a double loss (gate + rule). The gate now admits the array-XOR signal itself.
+		String decompiledClass = "public class Xor {\n"
+				+ "    public byte[] decryptData(byte[] bArr, byte[] bArr2) {\n"
+				+ "        byte[] bArr3 = new byte[bArr.length];\n"
+				+ "        for (int i = 0; i < bArr.length; i++) {\n"
+				+ "            bArr3[i] = (byte) (bArr3[i] ^ bArr2[i % bArr2.length]);\n"
+				+ "        }\n"
+				+ "        return bArr3;\n"
+				+ "    }\n"
+				+ "}";
+		assertTrue(jadx.ai.cli.commands.UnsafeEncryptionScanCommand.ENCRYPT_MARKER.matcher(decompiledClass).find(),
+				"gate must admit an array-XOR class whose method name has no crypto token");
+	}
+
+	// ---- TrustBoundaryScanCommand.UNVALIDATED_ACTION: ACTION_VIEW folds + action stored to local ----
+
+	private static final Pattern UNVALIDATED_ACTION = TrustBoundaryScanCommand.UNVALIDATED_ACTION;
+
+	@Test
+	void unvalidatedActionFoldedSplitFormFires() {
+		// Real jadx form: `String action = intent.getAction();` (line 1) +
+		// `if (action.equals("android.intent.action.VIEW"))` (line 2 — ACTION_VIEW folded to literal,
+		// getAction() is on line 1 not line 2). The same-line `getAction().equals` arm missed line 2.
+		// The folded-literal arm catches the branch regardless of which line getAction() landed on.
+		assertTrue(UNVALIDATED_ACTION.matcher(
+				"        if (action.equals(\"android.intent.action.VIEW\")) {").find(),
+				"a folded+split action.equals(\"android.intent.action.VIEW\") — the real decompiled "
+						+ "form — must fire (was a silent FN on the store-local-then-branch shape)");
+	}
+
+	@Test
+	void unvalidatedActionDirectFormStillFires() {
+		// The direct `intent.getAction().equals(...)` (no local) stays on one line — must still fire.
+		assertTrue(UNVALIDATED_ACTION.matcher(
+				"if (intent.getAction().equals(\"android.intent.action.VIEW\")) {").find(),
+				"the direct getAction().equals form must still fire");
+	}
+
+	@Test
+	void unvalidatedActionSwitchFormStillFires() {
+		assertTrue(UNVALIDATED_ACTION.matcher("switch (intent.getAction()) {").find(),
+				"the switch(getAction()) form must still fire");
+	}
+
+	@Test
+	void unvalidatedActionUnrelatedEqualsDoesNotFire() {
+		// A .equals on an android.intent.action literal that is NOT a branch on getAction would be a
+		// false positive — but the arm matches the literal in ANY .equals call. Pin that it at least
+		// requires the android.intent.action prefix (not any string equals).
+		assertFalse(UNVALIDATED_ACTION.matcher("if (name.equals(\"hello\")) {").find(),
+				"a plain string .equals must not fire the action-branch rule");
+	}
 }
