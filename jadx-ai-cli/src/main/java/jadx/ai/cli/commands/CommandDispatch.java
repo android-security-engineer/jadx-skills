@@ -354,6 +354,7 @@ public final class CommandDispatch {
 		UsageCommand cmd = new UsageCommand();
 		cmd.className = (String) args.get("class");
 		cmd.methodName = (String) args.get("method");
+		cmd.methodShortId = (String) args.get("methodShortId");
 		cmd.fieldName = (String) args.get("field");
 		cmd.queryType = (String) args.getOrDefault("type", "useIn");
 		cmd.depth = intArg(args, "depth", 1);

@@ -15,6 +15,7 @@ import jadx.api.JavaClass;
 import jadx.api.JavaField;
 import jadx.api.JavaMethod;
 import jadx.api.JavaNode;
+import jadx.core.dex.nodes.MethodNode;
 
 @Command(name = "usage", description = "Query usage relationships (call graph, references)")
 public class UsageCommand extends AbstractCommand {
@@ -22,8 +23,14 @@ public class UsageCommand extends AbstractCommand {
 	@Option(names = { "-c", "--class" }, description = "Class name to query usage for")
 	protected String className;
 
-	@Option(names = { "-m", "--method" }, description = "Method name to query usage for (requires --class)")
+	@Option(names = { "-m", "--method" }, description = "Method name to query usage for (requires --class; uses the FIRST same-named overload if several exist — use --method-short-id to pin a specific one)")
 	protected String methodName;
+
+	@Option(names = { "--method-short-id" }, description =
+			"Pin a single method by its short id (e.g. 'onCreate(Landroid/os/Bundle;)V') to query THAT overload's usage. "
+					+ "Without this, --method silently uses the first same-named overload and drops the rest. "
+					+ "Takes precedence over --method.")
+	protected String methodShortId;
 
 	@Option(names = { "-f", "--field" }, description = "Field name to query usage for (requires --class)")
 	protected String fieldName;
@@ -51,6 +58,9 @@ public class UsageCommand extends AbstractCommand {
 			cls = matches.get(0);
 		}
 
+		if (methodShortId != null && !methodShortId.isBlank()) {
+			return queryMethodUsageByShortId(cls, methodShortId.trim());
+		}
 		if (methodName != null) {
 			return queryMethodUsage(cls, methodName);
 		}
@@ -101,8 +111,37 @@ public class UsageCommand extends AbstractCommand {
 		if (methods.isEmpty()) {
 			return JsonOutput.error("MethodNotFound", "Method not found: " + mthName);
 		}
-		JavaMethod mth = methods.get(0);
+		// NB: takes the FIRST same-named overload. If the class has several overloads of mthName,
+		// the others are silently dropped — use --method-short-id to pin a specific one.
+		return buildMethodUsageResult(methods.get(0));
+	}
 
+	/**
+	 * Pin a single method by its jadx short id ({@code name(argtypes)rettype}) and query THAT
+	 * overload's usage. {@link #queryMethodUsage} matches by name and silently keeps only the first
+	 * same-named overload — here we fail on ambiguity (no match → MethodNotFound) and never fold
+	 * overloads together, so the returned useIn/used belong to exactly the overload the caller asked
+	 * about.
+	 */
+	private Object queryMethodUsageByShortId(JavaClass cls, String shortId) {
+		cls.getCode();
+		JavaMethod mth = null;
+		for (JavaMethod m : cls.getMethods()) {
+			MethodNode mn = m.getMethodNode();
+			if (shortId.equals(mn.getMethodInfo().getShortId())) {
+				mth = m;
+				break;
+			}
+		}
+		if (mth == null) {
+			return JsonOutput.error("MethodNotFound",
+					"No method with short id '" + shortId + "' in class " + cls.getFullName()
+							+ ". Use `class-detail` to list method short ids first.");
+		}
+		return buildMethodUsageResult(mth);
+	}
+
+	private Object buildMethodUsageResult(JavaMethod mth) {
 		if (depth > 1) {
 			UsageTreeResult result = new UsageTreeResult();
 			result.target = mth.getFullName();

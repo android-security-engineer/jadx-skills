@@ -51,7 +51,10 @@ public class McpToolDefinitions {
 		tools.add(tool("jadx_usage",
 				"Find where a class, method, or field is used in the codebase",
 				arg("class", "string", "Full class name", null),
-				optArg("method", "string", "Method name to search usage for", null),
+				optArg("method", "string", "Method name to search usage for (uses the FIRST same-named overload if several exist)", null),
+				optArg("methodShortId", "string",
+						"Pin a single method by short id (e.g. onCreate(Landroid/os/Bundle;)V) to query THAT overload usage — "
+							+ "without it, method silently uses the first same-named overload and drops the rest. Takes precedence over method.", null),
 				optArg("field", "string", "Field name to search usage for", null),
 				optArg("type", "string", "Usage type: useIn, usedBy", "useIn"),
 				optArg("depth", "integer", "Traversal depth for usage chain", 1)));
