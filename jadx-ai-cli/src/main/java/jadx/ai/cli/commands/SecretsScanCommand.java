@@ -83,27 +83,16 @@ public class SecretsScanCommand extends AbstractCommand {
 	}
 
 	private void scanResources(JadxDecompiler decompiler, List<Map<String, Object>> findings) {
-		for (ResourceFile res : decompiler.getResources()) {
+		// Walk every resource's decoded text INCLUDING the res/values/strings.xml sub-files inside a
+		// resources.arsc table (jadx puts string VALUES there, not in the table's own getText() which is
+		// only the public.xml index). Without this expansion, a secret externalized to strings.xml — the
+		// standard google-services.json / R.string.api_key pattern — was a silent FN. (24th audit dim.)
+		jadx.ai.cli.util.ResourceTextScanner.walk(decompiler, (name, text) -> {
 			if (findings.size() >= limit) {
-				break;
+				return;
 			}
-			ResourceType type = res.getType();
-			if (type != ResourceType.XML && type != ResourceType.ARSC && type != ResourceType.MANIFEST) {
-				continue;
-			}
-			try {
-				var container = res.loadContent();
-				if (container == null) {
-					continue;
-				}
-				var codeInfo = container.getText();
-				if (codeInfo != null) {
-					scanText(codeInfo.toString(), res.getOriginalName(), "resource", findings);
-				}
-			} catch (Exception ignored) {
-				// skip unreadable resources
-			}
-		}
+			scanText(text, name, "resource", findings);
+		});
 	}
 
 	private void scanText(String text, String source, String origin, List<Map<String, Object>> findings) {

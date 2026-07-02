@@ -197,39 +197,30 @@ public class ApiEndpointExtractCommand extends AbstractCommand {
 
 		// Resource scan: URLs stored in strings.xml/ARSC (loaded via getString(R.string.x)) never appear
 		// in code as a literal, so the code-only arms above miss them entirely — a silent FN for apps that
-		// externalize their base URL. Mirrors FirebaseScanCommand/SecretsScanCommand's resource path.
+		// externalize their base URL. Walk every resource INCLUDING the res/values/strings.xml sub-files
+		// inside a resources.arsc table (jadx puts string VALUES there, not in the table's own getText()
+		// which is only the public.xml index). Also skip the AndroidManifest XML namespace URI
+		// (http://schemas.android.com/...) which URL_LITERAL matched as a false endpoint — a FP that
+		// polluted the endpoint list on every app. (24th audit dimension.)
 		if (!noResources) {
-			for (ResourceFile res : decompiler.getResources()) {
+			jadx.ai.cli.util.ResourceTextScanner.walk(decompiler, (name, text) -> {
 				if (endpoints.size() >= limit) {
-					break;
+					return;
 				}
-				ResourceType type = res.getType();
-				if (type != ResourceType.XML && type != ResourceType.ARSC && type != ResourceType.MANIFEST) {
-					continue;
+				Matcher resM = URL_LITERAL.matcher(text);
+				while (resM.find() && endpoints.size() < limit) {
+					String url = resM.group();
+					if (url.contains("schemas.android.com")) {
+						continue; // XML namespace URI, not an API endpoint
+					}
+					Map<String, Object> ep = new LinkedHashMap<>();
+					ep.put("method", "UNKNOWN");
+					ep.put("url", url);
+					ep.put("source", "resource");
+					ep.put("className", name);
+					endpoints.add(ep);
 				}
-				try {
-					var container = res.loadContent();
-					if (container == null) {
-						continue;
-					}
-					var codeInfo = container.getText();
-					if (codeInfo == null) {
-						continue;
-					}
-					String text = codeInfo.toString();
-					Matcher resM = URL_LITERAL.matcher(text);
-					while (resM.find() && endpoints.size() < limit) {
-						Map<String, Object> ep = new LinkedHashMap<>();
-						ep.put("method", "UNKNOWN");
-						ep.put("url", resM.group());
-						ep.put("source", "resource");
-						ep.put("className", res.getOriginalName());
-						endpoints.add(ep);
-					}
-				} catch (Exception ignored) {
-					// skip unreadable resources
-				}
-			}
+			});
 		}
 
 		// Second pass: resolve relative paths with detected base URL

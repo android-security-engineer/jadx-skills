@@ -59,34 +59,34 @@ public class GoogleServicesConfigCommand extends AbstractCommand {
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		List<Map<String, Object>> findings = new ArrayList<>();
-		Map<String, Object> googleServicesJson = null;
+		java.util.concurrent.atomic.AtomicReference<Map<String, Object>> googleServicesJson =
+				new java.util.concurrent.atomic.AtomicReference<>();
 		Map<String, String> stringResources = new LinkedHashMap<>();
 
-		// 1. Scan resources for google-services.json
-		for (ResourceFile res : decompiler.getResources()) {
-			String name = res.getOriginalName();
-			if (name == null) continue;
+		// 1. Scan resources for google-services.json AND string resources (Google config keys).
+		// Walk every resource INCLUDING the res/values/strings.xml sub-files inside a resources.arsc
+		// table — the synthesized strings.xml is NOT a top-level resource (its name is resources.arsc,
+		// and the table's getText() is only the public.xml index, no values). The old
+		// normName.contains("strings.xml") check therefore NEVER matched an ARSC, so scanStringResources
+		// never ran and stringResources was always empty — a silent FN for the standard google-services
+		// build that externalizes config to strings.xml. (24th audit dimension.)
+		jadx.ai.cli.util.ResourceTextScanner.walk(decompiler, (name, text) -> {
+			if (name == null || text == null) {
+				return;
+			}
 			String normName = name.replace('\\', '/');
-			if (normName.endsWith("google-services.json")) {
+			if (normName.endsWith("google-services.json") && googleServicesJson.get() == null) {
 				try {
-					String content = res.loadContent().getText().toString();
-					googleServicesJson = parseGoogleServicesJson(content);
+					googleServicesJson.set(parseGoogleServicesJson(text));
 				} catch (Exception e) {
 					// Skip unparseable
 				}
 			}
-			// Scan string resources for Google config keys
 			if (normName.contains("strings.xml") || normName.endsWith(".xml")) {
-				try {
-					String content = res.loadContent().getText().toString();
-					if (content != null) {
-						scanStringResources(content, stringResources);
-					}
-				} catch (Exception e) {
-					// Skip
-				}
+				scanStringResources(text, stringResources);
 			}
-		}
+		});
+		Map<String, Object> googleServices = googleServicesJson.get();
 
 		// 2. Scan decompiled code for Google/Firebase config
 		List<Map<String, Object>> codeFindings = new ArrayList<>();
@@ -125,7 +125,7 @@ public class GoogleServicesConfigCommand extends AbstractCommand {
 
 		// Build result
 		Map<String, Object> data = new LinkedHashMap<>();
-		data.put("googleServicesJson", googleServicesJson);
+		data.put("googleServicesJson", googleServices);
 		data.put("stringResources", stringResources);
 		data.put("codeFindings", codeFindings);
 		data.put("totalFindings", codeFindings.size());

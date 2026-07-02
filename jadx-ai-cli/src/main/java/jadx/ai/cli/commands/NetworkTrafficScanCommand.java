@@ -80,6 +80,15 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 	 */
 	static final Pattern HTTP_URL_BARE = Pattern.compile("\"http://\"\\s*\\+|\"http://\"\\.concat|=\\s*\"http://\"");
 	/**
+	 * A cleartext URL in a decoded XML resource (e.g. {@code <string name="base">http://api.x/v1</string>}).
+	 * The code-scan {@link #HTTP_URL} requires the URL to be wrapped in Java string quotes
+	 * ({@code "http://..."}), but in a decoded {@code strings.xml} the URL sits in the element TEXT
+	 * (between {@code >} and {@code <}, no quotes), so HTTP_URL missed every resource URL even after the
+	 * ARSC-subFile traversal fix — a silent FN. This arm matches {@code http://} up to the closing
+	 * {@code <} or quote. Used only in the resource-scan path. Package-private for testing (24th dim).
+	 */
+	static final Pattern HTTP_URL_XML = Pattern.compile(">\\s*(http://[^\"<]+)|\"(http://[^\"]+)\"");
+	/**
 	 * OkHttp {@code ConnectionSpec.CLEARTEXT} — an explicit cleartext-only connection spec, the modern
 	 * OkHttp way to opt a host into unencrypted HTTP. Was previously suppressed: the
 	 * {@code connectionSpecs} token is listed in {@link #OKHTTP_SSL} as a *safe* signal, so a builder
@@ -186,7 +195,11 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
 		List<Map<String, Object>> findings = new ArrayList<>();
 		int highSeverityCount = 0;
-		boolean hasCleartextTraffic = false;
+		// Cleartext-traffic flag is set from both the per-class loop AND the resource-scan lambda (which
+		// needs a final-captured reference), so it is held in a single-cell array. Read into a plain
+		// boolean for the result map at the end.
+		boolean[] cleartextFlag = { false };
+		boolean hasCleartextTraffic; // assigned from cleartextFlag[0] before building the result
 
 		for (JavaClass cls : decompiler.getClasses()) {
 			if (findings.size() >= limit) {
@@ -213,7 +226,7 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 			boolean classHasHttpUrl = HTTP_URL.matcher(code).find();
 
 			if (classHasHttpUrl) {
-				hasCleartextTraffic = true;
+				cleartextFlag[0] = true;
 			}
 
 			// Anonymous HostnameVerifier that unconditionally returns true — class-level (DOTALL)
@@ -250,7 +263,7 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 							highSeverityCount++;
 						}
 						if ("cleartext_http".equals(r.kind)) {
-							hasCleartextTraffic = true;
+							cleartextFlag[0] = true;
 						}
 						break;
 					}
@@ -264,42 +277,37 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 		// also masked the cleartext traffic from hasCleartextTraffic. Scan resources directly. ONE/url.
 		TreeSet<String> reportedResUrls = new TreeSet<>();
 		if (!noResources) {
-			for (ResourceFile res : decompiler.getResources()) {
+			// Walk every resource's decoded text INCLUDING the res/values/strings.xml sub-files inside a
+			// resources.arsc table — jadx puts string VALUES there, not in the table's own getText()
+			// (public.xml index, no values). A cleartext base URL externalized to strings.xml was a silent
+			// FN. Also filter out the AndroidManifest XML namespace URI (xmlns:android="http://schemas.
+			// android.com/...") which HTTP_URL matched as a false cleartext endpoint — a FP-amplifier that
+			// set hasCleartextTraffic=true on every app. (24th audit dimension.)
+			jadx.ai.cli.util.ResourceTextScanner.walk(decompiler, (name, text) -> {
 				if (findings.size() >= limit) {
-					break;
+					return;
 				}
-				ResourceType type = res.getType();
-				if (type != ResourceType.XML && type != ResourceType.ARSC && type != ResourceType.MANIFEST) {
-					continue;
+				var m = HTTP_URL_XML.matcher(text);
+				while (m.find() && findings.size() < limit) {
+					// group(1) = URL in XML element text (>http://...); group(2) = URL in an attribute
+					// value ("http://..."). Either may be null depending on which arm matched.
+					String url = m.group(1) != null ? m.group(1) : m.group(2);
+					if (url == null || url.contains("schemas.android.com")) {
+						continue; // XML namespace URI, not a cleartext endpoint
+					}
+					if (reportedResUrls.add(url)) {
+						findings.add(finding("cleartext_http", "medium", name, 0,
+								"Cleartext http:// URL stored in a string resource (loaded via "
+										+ "getString(R.string.*)) — sent over HTTP; move to https:// and "
+										+ "enforce NSC cleartext-off"));
+						cleartextFlag[0] = true;
+					}
 				}
-				try {
-					var container = res.loadContent();
-					if (container == null) {
-						continue;
-					}
-					var codeInfo = container.getText();
-					if (codeInfo == null) {
-						continue;
-					}
-					String text = codeInfo.toString();
-					var m = HTTP_URL.matcher(text);
-					while (m.find() && findings.size() < limit) {
-						String url = m.group();
-						if (reportedResUrls.add(url)) {
-							findings.add(finding("cleartext_http", "medium", res.getOriginalName(), 0,
-									"Cleartext http:// URL stored in a string resource (loaded via "
-											+ "getString(R.string.*)) — sent over HTTP; move to https:// and "
-											+ "enforce NSC cleartext-off"));
-							hasCleartextTraffic = true;
-						}
-					}
-				} catch (Exception ignored) {
-					// skip unreadable resources
-				}
-			}
+			});
 		}
 
 		Map<String, Object> data = new LinkedHashMap<>();
+		hasCleartextTraffic = cleartextFlag[0];
 		data.put("findings", findings);
 		data.put("count", findings.size());
 		data.put("highSeverityCount", highSeverityCount);

@@ -138,32 +138,20 @@ public class FirebaseScanCommand extends AbstractCommand {
 		}
 
 		if (!noResources && findings.size() < limit) {
-			for (ResourceFile res : decompiler.getResources()) {
+			// Walk every resource's decoded text INCLUDING the res/values/strings.xml sub-files inside a
+			// resources.arsc table (jadx puts string VALUES there, not in the table's own getText() which
+			// is only the public.xml index). The standard google-services.json build externalizes the
+			// Firebase URL/bucket/key into strings.xml — without this expansion those were a silent FN.
+			// (24th audit dimension.)
+			jadx.ai.cli.util.ResourceTextScanner.walk(decompiler, (name, text) -> {
 				if (findings.size() >= limit) {
-					break;
+					return;
 				}
-				ResourceType type = res.getType();
-				if (type != ResourceType.XML && type != ResourceType.ARSC && type != ResourceType.MANIFEST) {
-					continue;
+				if (!FIREBASE_MARKER.matcher(text).find()) {
+					return;
 				}
-				try {
-					var container = res.loadContent();
-					if (container == null) {
-						continue;
-					}
-					var codeInfo = container.getText();
-					if (codeInfo == null) {
-						continue;
-					}
-					String text = codeInfo.toString();
-					if (!FIREBASE_MARKER.matcher(text).find()) {
-						continue;
-					}
-					scanText(text, res.getOriginalName(), findings, databaseUrls, storageBuckets, apiKeys, appIds, products);
-				} catch (Exception ignored) {
-					// skip unreadable resources
-				}
-			}
+				scanText(text, name, findings, databaseUrls, storageBuckets, apiKeys, appIds, products);
+			});
 		}
 
 		// The headline recon artefact: the exact URL to fetch to confirm an open Realtime DB.
