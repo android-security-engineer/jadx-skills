@@ -102,4 +102,59 @@ class SecretPatternsTest {
 		assertTrue(foundKinds.contains("stripe_secret_key"), "rk_ restricted Stripe key maps to stripe_secret_key: " + foundKinds);
 		assertTrue(foundKinds.contains("azure_storage_account_key"), "should find Azure AccountKey: " + foundKinds);
 	}
+
+	// ---- looksRandom: single-character-class encoded tokens (27th audit dim) ----
+	// The old looksRandom = hasUpper && hasLowerOrDigit filtered ALL-lowercase / ALL-uppercase high-entropy
+	// tokens as non-random — a silent FN on the most common token shapes: hex (OAuth/bearer/API key, no
+	// uppercase by encoding nature) and base32. A mixed-class token (AbCd..12) was always caught; the fix
+	// adds hex/base32 single-class forms. FP guard: sequential-alpha / dictionary words / package names /
+	// URLs (all entropy 3.6-4.3 but structured) must NOT fire.
+
+	@Test
+	void looksRandomCatchesAllLowercaseHexToken() {
+		// A 32-char lowercase hex token (OAuth bearer / API key shape): entropy ~4.0 but hasUpper=false.
+		// The old hasUpper && hasLowerOrDigit check filtered it — a silent FN on the most common token form.
+		assertTrue(SecretPatterns.looksRandom("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"),
+				"an all-lowercase hex token must be random-looking (was a silent FN)");
+	}
+
+	@Test
+	void looksRandomCatchesAllUppercaseHexToken() {
+		assertTrue(SecretPatterns.looksRandom("A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6"),
+				"an all-uppercase hex token must be random-looking");
+	}
+
+	@Test
+	void looksRandomCatchesBase32TokenWithDigit() {
+		// A base32 token [a-z2-7] containing a digit 2-7 (real base32 encoding uniformly distributes all
+		// 32 symbols, so a 20+ char token almost always has one).
+		assertTrue(SecretPatterns.looksRandom("mfqw2idalruxsz5pnkebjvo7hcgxse"),
+				"a base32 token with a 2-7 digit must be random-looking");
+	}
+
+	@Test
+	void looksRandomCatchesMixedClassToken() {
+		// The original mixed-class path still works (regression guard).
+		assertTrue(SecretPatterns.looksRandom("AbCdEfGhIjKlMnOpQrStUvWxYz12"),
+				"a mixed-class token must be random-looking");
+	}
+
+	@Test
+	void looksRandomRejectsSequentialAlpha() {
+		// FP guard: a sequential-alphabet string (entropy ~4.3, high, but structured) must NOT fire.
+		// It matches the base32 character class [a-z2-7] but has NO digit 2-7, so the base32 arm rejects it.
+		assertFalse(SecretPatterns.looksRandom("abcdefghijklmnopqrst"),
+				"a sequential-alphabet string must NOT be flagged random (FP guard)");
+	}
+
+	@Test
+	void looksRandomRejectsDictionaryWordAndPackageAndUrl() {
+		// FP guards: structured strings that happen to clear entropy ≥ 3.5 must NOT be random-looking.
+		assertFalse(SecretPatterns.looksRandom("this_is_a_config_value_default"),
+				"a dictionary-word config value must NOT be random-looking");
+		assertFalse(SecretPatterns.looksRandom("com.example.myapplication"),
+				"a package name must NOT be random-looking");
+		assertFalse(SecretPatterns.looksRandom("https://api.example.com"),
+				"a URL must NOT be random-looking");
+	}
 }

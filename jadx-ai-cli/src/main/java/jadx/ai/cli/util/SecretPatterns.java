@@ -163,7 +163,25 @@ public final class SecretPatterns {
 		return value.substring(0, 4) + "****" + value.substring(n - 2);
 	}
 
-	/** Heuristic: a value is "random looking" if it mixes character classes. */
+	/**
+	 * Heuristic: a value is "random looking" if it mixes character classes. A mixed-class string
+	 * ({@code hasUpper && hasLowerOrDigit}) is always random-looking. A single-class string (all-lower,
+	 * all-upper, or all-digit) is random-looking ONLY if it is a known encoded-token format whose single
+	 * character class is a property of the ENCODING, not of non-randomness:
+	 * <ul>
+	 *   <li>hex ({@code [0-9a-f]} / {@code [0-9A-F]}, 16 symbols) — the most common OAuth/bearer/API-key
+	 *       token shape; a 32-char hex token has ~4 bits/symbol of entropy but NO uppercase, so the old
+	 *       {@code hasUpper && hasLowerOrDigit} check filtered it as non-random — a silent FN on the
+	 *       single most common token form.</li>
+	 *   <li>base32 ({@code [a-z2-7]} / {@code [A-Z2-7]}) — only when it contains at least one digit
+	 *       {@code 2-7}; a pure-letter lowercase string ({@code abcdef...}) is NOT base32 (real base32
+	 *       encoding uniformly distributes all 32 symbols, so a 20+ char token almost always has a
+	 *       digit), and the digit requirement excludes sequential-alpha / dictionary-word strings.</li>
+	 * </ul>
+	 * Verified (27th audit dimension): all-lowercase hex/base32 tokens (entropy ≥ 3.5) that were silent
+	 * FNs now fire; FP probes (sequential alpha, dictionary words, package names, URLs — all entropy
+	 * 3.6-4.3) do not. Package-private for testing.
+	 */
 	public static boolean looksRandom(String s) {
 		boolean hasUpper = false;
 		boolean hasLowerOrDigit = false;
@@ -174,8 +192,28 @@ public final class SecretPatterns {
 				hasLowerOrDigit = true;
 			}
 		}
-		return hasUpper && hasLowerOrDigit;
+		if (hasUpper && hasLowerOrDigit) {
+			return true;
+		}
+		// Single character class — random-looking only if it is a known encoded-token format.
+		// hex: [0-9a-f] / [0-9A-F] (16 symbols) — common token shape, no uppercase by encoding nature.
+		if (HEX_TOKEN_PATTERN.matcher(s).matches()) {
+			return true;
+		}
+		// base32: [a-z2-7] / [A-Z2-7] AND must contain a digit 2-7 (a real base32 token uniformly
+		// distributes all 32 symbols, so 20+ chars almost always has one; this excludes pure-letter
+		// sequential/dictionary strings that happen to match the character class).
+		if (BASE32_TOKEN_PATTERN.matcher(s).matches() && BASE32_DIGIT_PATTERN.matcher(s).find()) {
+			return true;
+		}
+		return false;
 	}
+
+	private static final java.util.regex.Pattern HEX_TOKEN_PATTERN = java.util.regex.Pattern.compile(
+			"[0-9a-f]{20,}|[0-9A-F]{20,}");
+	private static final java.util.regex.Pattern BASE32_TOKEN_PATTERN = java.util.regex.Pattern.compile(
+			"[a-z2-7]{20,}|[A-Z2-7]{20,}");
+	private static final java.util.regex.Pattern BASE32_DIGIT_PATTERN = java.util.regex.Pattern.compile("[2-7]");
 
 	public static double shannonEntropy(String s) {
 		if (s == null || s.isEmpty()) {
