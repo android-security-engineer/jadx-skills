@@ -58,8 +58,22 @@ public class BiometricScanCommand extends AbstractCommand {
 			"CryptoObject|BiometricPrompt\\.CryptoObject|FingerprintManager\\.CryptoObject");
 	private static final Pattern DEPRECATED_FP = Pattern.compile(
 			"FingerprintManager(?!\\.CryptoObject)|FingerprintManagerCompat");
-	private static final Pattern WEAK_CLASS = Pattern.compile(
-			"BIOMETRIC_WEAK|setDeviceCredentialAllowed\\s*\\(\\s*true|DEVICE_CREDENTIAL|Authenticators\\.DEVICE_CREDENTIAL");
+	/**
+	 * Weak/credential-fallback signals. The identifier arms ({@code BIOMETRIC_WEAK} /
+	 * {@code DEVICE_CREDENTIAL} / {@code Authenticators.DEVICE_CREDENTIAL}) match source-form code; the
+	 * {@code setDeviceCredentialAllowed\(\s*true} arm matches the legacy boolean-builder API. The numeric
+	 * arms match jadx's folded form — {@code BiometricManager.Authenticators.BIOMETRIC_WEAK} /
+	 * {@code DEVICE_CREDENTIAL} are {@code static final int} constants that fold to {@code 255} /
+	 * {@code 32768}, so {@code canAuthenticate(Authenticators.BIOMETRIC_WEAK)} decompiles as
+	 * {@code canAuthenticate(255)} and the identifier never appears (verified via javac&#8594;d8&#8594;jadx).
+	 * The numeric arms are anchored to the {@code canAuthenticate(} call to avoid firing on a bare
+	 * {@code 255}/{@code 32768} elsewhere (e.g. an unrelated resource id). {@code BIOMETRIC_STRONG = 15}
+	 * is deliberately NOT matched — it is the strong (Class-3) authenticator, not weak. Package-private
+	 * for testing (19th audit dimension).
+	 */
+	static final Pattern WEAK_CLASS = Pattern.compile(
+			"BIOMETRIC_WEAK|setDeviceCredentialAllowed\\s*\\(\\s*true|DEVICE_CREDENTIAL|Authenticators\\.DEVICE_CREDENTIAL|"
+					+ "canAuthenticate\\s*\\(\\s*(?:255|32768)\\b");
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {

@@ -366,4 +366,49 @@ class JadxFormMismatchTest {
 		assertTrue(API_MARKER.matcher(cls).find(),
 				"gate must admit a class whose only signal is the folded INSTALL_PACKAGE literal");
 	}
+
+	// ---- BiometricScanCommand.WEAK_CLASS: Authenticators.BIOMETRIC_WEAK/DEVICE_CREDENTIAL fold ----
+
+	private static final Pattern WEAK_CLASS = BiometricScanCommand.WEAK_CLASS;
+
+	@Test
+	void weakBiometricFoldedNumericArmFires() {
+		// Real jadx form: canAuthenticate(Authenticators.BIOMETRIC_WEAK) -> canAuthenticate(255),
+		// canAuthenticate(Authenticators.DEVICE_CREDENTIAL) -> canAuthenticate(32768). The identifiers
+		// vanish (static final int constants fold to their values). The numeric arm is anchored to the
+		// canAuthenticate( call.
+		assertTrue(WEAK_CLASS.matcher("int r = bm.canAuthenticate(255);").find(),
+				"a folded canAuthenticate(255) — the real decompiled BIOMETRIC_WEAK form — must fire");
+		assertTrue(WEAK_CLASS.matcher("return bm.canAuthenticate(32768);").find(),
+				"a folded canAuthenticate(32768) — the real decompiled DEVICE_CREDENTIAL form — must fire");
+	}
+
+	@Test
+	void weakBiometricIdentifierFormStillFires() {
+		// Un-folded / non-d8 builds keep the identifier — must still fire.
+		assertTrue(WEAK_CLASS.matcher("int r = bm.canAuthenticate(Authenticators.BIOMETRIC_WEAK);").find(),
+				"the un-folded BIOMETRIC_WEAK identifier form must still fire");
+		assertTrue(WEAK_CLASS.matcher("if (a == Authenticators.DEVICE_CREDENTIAL) {}").find(),
+				"the un-folded Authenticators.DEVICE_CREDENTIAL form must still fire");
+		assertTrue(WEAK_CLASS.matcher("b.setDeviceCredentialAllowed(true);").find(),
+				"the setDeviceCredentialAllowed(true) legacy API form must still fire");
+	}
+
+	@Test
+	void weakBiometricBareNumericDoesNotFire() {
+		// A bare 255/32768 NOT inside a canAuthenticate( call (e.g. a resource id, an array size) must
+		// NOT fire — the numeric arm is anchored to the call context to avoid this false positive.
+		assertFalse(WEAK_CLASS.matcher("int colorRes = 255;").find(),
+				"a bare 255 outside canAuthenticate must not fire (FP guard)");
+		assertFalse(WEAK_CLASS.matcher("int max = 32768;").find(),
+				"a bare 32768 outside canAuthenticate must not fire (FP guard)");
+	}
+
+	@Test
+	void weakBiometricStrongConstantDoesNotFire() {
+		// BIOMETRIC_STRONG = 15 is the Class-3 (strong) authenticator — it must NOT fire the weak rule.
+		// (Deliberately absent from the numeric arm: only 255/32768 are weak/credential.)
+		assertFalse(WEAK_CLASS.matcher("int r = bm.canAuthenticate(15);").find(),
+				"canAuthenticate(15) is BIOMETRIC_STRONG (Class-3) — must NOT fire the weak rule");
+	}
 }
