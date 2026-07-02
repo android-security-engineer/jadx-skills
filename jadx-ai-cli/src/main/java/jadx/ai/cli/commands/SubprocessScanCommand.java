@@ -60,7 +60,8 @@ public class SubprocessScanCommand extends AbstractCommand {
 			"Runtime\\.exec|ProcessBuilder|Process\\s|Runtime\\.getRuntime|"
 					+ "su\\b|sudo\\b|sh\\s+-c|bash\\s+-c");
 
-	private static final Pattern RUNTIME_EXEC_USER = Pattern.compile(
+	// Package-private for the per-kind-dedup unit test (28th audit dim) to mirror the per-line loop.
+	static final Pattern RUNTIME_EXEC_USER = Pattern.compile(
 			"Runtime\\.exec\\s*\\(.*\\+|Runtime\\.exec\\s*\\(.*String|"
 					+ "getRuntime\\(\\)\\.exec\\s*\\(.*\\+");
 	private static final Pattern PROCESSBUILDER_USER = Pattern.compile(
@@ -160,15 +161,23 @@ public class SubprocessScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind, but the SAME kind on
+			// DIFFERENT lines is reported per-occurrence — every command-injection point is an independent
+			// sink. The old per-CLASS-per-kind `TreeSet<String> reportedKinds` reported only the first
+			// runtime_exec_user_input, so a class running TWO user-input commands reported only the first
+			// (the second was silently downgraded to the lower-severity runtime_exec kind) — a silent FN that
+			// hid a second high-severity injection point. (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
@@ -178,7 +187,6 @@ public class SubprocessScanCommand extends AbstractCommand {
 						if ("runtime_exec_user_input".equals(r.kind) || "processbuilder_user_input".equals(r.kind)) {
 							hasUserInputExec = true;
 						}
-						break;
 					}
 				}
 			}

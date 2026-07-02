@@ -61,7 +61,8 @@ public class TokenStorageScanCommand extends AbstractCommand {
 
 	// Token type indicators in code
 	private static final Pattern JWT = Pattern.compile("(?i)jwt|jws|jwe|json\\.?web");
-	private static final Pattern OAUTH = Pattern.compile(
+	// Package-private for the per-kind-dedup unit test (28th audit dim) to mirror the per-line loop.
+	static final Pattern OAUTH = Pattern.compile(
 			"(?i)access.?token|refresh.?token|oauth|bearer|id_token");
 	private static final Pattern SESSION = Pattern.compile(
 			"(?i)session.?id|session.?token|cookie|phpsessid|jsessionid|csrf|xsrf");
@@ -173,8 +174,12 @@ public class TokenStorageScanCommand extends AbstractCommand {
 				continue; // No storage mechanism found in this class
 			}
 
-			// Per-line detection
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line detection. Each line reports AT MOST one finding per kind, but the SAME kind on
+			// DIFFERENT lines is reported per-occurrence — every insecurely-stored token is an independent
+			// exposure. The old per-CLASS-per-kind `TreeSet<String> reportedKinds` reported only the first
+			// token of each kind, so a class storing BOTH access_token and refresh_token (both
+			// oauth_token_insecure) reported only the first — a silent FN. Data-value kinds are
+			// per-occurrence. (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
@@ -187,18 +192,21 @@ public class TokenStorageScanCommand extends AbstractCommand {
 					continue;
 				}
 
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.tokenPattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.tokenPattern.matcher(line).find()) {
 						String storageType = SHARED_PREFS.matcher(line).find() ? "SharedPreferences"
 								: (PLAIN_FILE.matcher(line).find() ? "file" : "database");
 						tokenStorageLocations.add(fullName + ":" + storageType);
 						findings.add(finding(r.kind, r.severity, fullName, i + 1,
 								r.detail + " (found in " + storageType + " operation)"));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
-						break;
 					}
 				}
 			}

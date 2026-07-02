@@ -181,8 +181,13 @@ public class LogInfoLeakScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (a single line rarely
+			// holds two distinct log_password leaks), but the SAME kind on DIFFERENT lines is reported
+			// per-occurrence — every leaked credential/PII is an independent exposure. The old per-CLASS-per-
+			// kind `TreeSet<String> reportedKinds` reported the first line of each kind then suppressed all
+			// later lines, so a class logging TWO different passwords (two Log.d lines) reported only the
+			// first — a silent FN. log_password/log_token/log_auth_header/log_crypto_material/log_pii are
+			// data-value kinds (per-occurrence). (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
@@ -190,10 +195,14 @@ public class LogInfoLeakScanCommand extends AbstractCommand {
 				if (!LOG_CALL.matcher(line).find()) {
 					continue;
 				}
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
@@ -204,7 +213,6 @@ public class LogInfoLeakScanCommand extends AbstractCommand {
 						if ("log_pii".equals(r.kind)) {
 							hasPiiLeak = true;
 						}
-						break;
 					}
 				}
 			}
