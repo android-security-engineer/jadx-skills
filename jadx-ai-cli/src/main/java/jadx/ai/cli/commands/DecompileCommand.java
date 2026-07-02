@@ -12,6 +12,7 @@ import jadx.ai.cli.output.JsonOutput;
 import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
 import jadx.api.JavaMethod;
+import jadx.core.dex.nodes.MethodNode;
 
 @Command(name = "decompile", description = "Decompile class(es) or method(s) to Java source")
 public class DecompileCommand extends AbstractCommand {
@@ -19,8 +20,13 @@ public class DecompileCommand extends AbstractCommand {
 	@Option(names = { "-c", "--class" }, description = "Full class name (e.g. com.example.MyClass)", required = true)
 	protected String className;
 
-	@Option(names = { "-m", "--method" }, description = "Method name (optional, decompile only this method)")
+	@Option(names = { "-m", "--method" }, description = "Method name (optional, decompile only this method; returns ALL overloads of that name)")
 	protected String methodName;
+
+	@Option(names = { "--method-short-id" },
+			description = "Decompile the single method matching this short id (e.g. 'onCreate(Landroid/os/Bundle;)V'). "
+					+ "Disambiguates overloaded methods that share a name. Takes precedence over --method when both are set.")
+	protected String methodShortId;
 
 	@Option(names = { "--with-smali" }, description = "Include smali/disassembly output")
 	protected boolean withSmali;
@@ -50,6 +56,11 @@ public class DecompileCommand extends AbstractCommand {
 			cls = matches.get(0);
 		}
 
+		// Short id takes precedence over bare method name: it pins a single method (disambiguating
+		// overloads) whereas --method returns ALL methods of that name and lets the caller pick.
+		if (methodShortId != null && !methodShortId.isBlank()) {
+			return decompileMethodByShortId(cls, methodShortId.trim());
+		}
 		if (methodName != null && !methodName.isEmpty()) {
 			return decompileMethod(cls, methodName);
 		}
@@ -98,6 +109,40 @@ public class DecompileCommand extends AbstractCommand {
 		return JsonOutput.ok(result);
 	}
 
+	/**
+	 * Decompile the single method whose jadx short id ({@code name(argtypes)rettype}, e.g.
+	 * {@code onCreate(Landroid/os/Bundle;)V}) matches. Unlike {@link #decompileMethod} (which returns
+	 * ALL overloads sharing a name), this pins exactly one method — essential when an Agent has the
+	 * signature (from smali, a call-graph, or {@code class-detail --method-short-id}) and wants that
+	 * specific overload's body, not a list to filter through.
+	 */
+	private Object decompileMethodByShortId(JavaClass cls, String shortId) {
+		JavaMethod matched = null;
+		for (JavaMethod m : cls.getMethods()) {
+			MethodNode mn = m.getMethodNode();
+			if (shortId.equals(mn.getMethodInfo().getShortId())) {
+				matched = m;
+				break;
+			}
+		}
+		if (matched == null) {
+			return JsonOutput.error("MethodNotFound",
+					"No method with short id '" + shortId + "' in class " + cls.getFullName()
+							+ ". Use `class-detail` to list method short ids first.");
+		}
+		MethodResult mr = new MethodResult();
+		mr.methodName = matched.getName();
+		mr.returnType = matched.getReturnType().toString();
+		mr.methodShortId = shortId;
+		mr.sourceCode = matched.getCodeStr();
+		DecompileResult result = new DecompileResult();
+		result.className = cls.getFullName();
+		result.sourceCode = matched.getCodeStr();
+		result.methods = new ArrayList<>();
+		result.methods.add(mr);
+		return JsonOutput.ok(result);
+	}
+
 	static class DecompileResult {
 		String className;
 		String sourceCode;
@@ -108,6 +153,7 @@ public class DecompileCommand extends AbstractCommand {
 
 	static class MethodResult {
 		String methodName;
+		String methodShortId;
 		String returnType;
 		String sourceCode;
 	}

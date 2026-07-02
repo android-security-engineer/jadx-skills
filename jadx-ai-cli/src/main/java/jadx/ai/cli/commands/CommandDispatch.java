@@ -388,6 +388,7 @@ public final class CommandDispatch {
 		DecompileCommand cmd = new DecompileCommand();
 		cmd.className = (String) args.get("class");
 		cmd.methodName = (String) args.get("method");
+		cmd.methodShortId = (String) args.get("methodShortId");
 		cmd.withSmali = bool(args, "withSmali");
 		cmd.includeLineMap = bool(args, "lineMap");
 		return cmd.execute(decompiler);

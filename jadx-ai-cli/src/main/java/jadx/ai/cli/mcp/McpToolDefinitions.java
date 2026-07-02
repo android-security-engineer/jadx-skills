@@ -33,7 +33,10 @@ public class McpToolDefinitions {
 		tools.add(tool("jadx_decompile",
 				"Decompile a class or method to Java source code",
 				arg("class", "string", "Full class name to decompile", null),
-				optArg("method", "string", "Method name to decompile (optional, decompiles entire class if omitted)", null),
+				optArg("method", "string", "Method name to decompile (optional, decompiles entire class if omitted). Returns ALL overloads of that name.", null),
+				optArg("methodShortId", "string",
+						"Decompile the single method matching this short id (e.g. onCreate(Landroid/os/Bundle;)V) to disambiguate overloads. "
+							+ "Takes precedence over `method` when both are set.", null),
 				optArg("withSmali", "boolean", "Include smali/disassembly output", false),
 				optArg("lineMap", "boolean", "Include source-to-bytecode line mapping", false)));
 
