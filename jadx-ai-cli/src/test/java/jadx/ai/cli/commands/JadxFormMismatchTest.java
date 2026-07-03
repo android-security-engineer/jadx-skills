@@ -785,6 +785,96 @@ class JadxFormMismatchTest {
 		return false;
 	}
 
+	// ---- HardcodedCryptoScanCommand: literal-concat key (30th dim: partial-fold re-assignment chain) ----
+	// A key built by RE-ASSIGNMENT (`key = "My"; key = key + "Secret"; key = key + "Key123456";
+	// new SecretKeySpec(key.getBytes(),...)`) decompiles as
+	// `new SecretKeySpec((("MySecret") + "Key123456").getBytes(), "AES")` — jadx PARTIALLY folds (the first
+	// two re-assignments merge into "MySecret") but leaves the final concat as TWO literals joined by `+`.
+	// The inline `SecretKeySpec("...")` arm expects a SINGLE self-contained literal and misses this — a silent
+	// FN on a high-severity hardcoded key. Recovered by a class-scope AND block: a crypto-key sink ∧ a
+	// pure-literal-concat chain (`"lit" + "lit"`). The pure-literal requirement is the FP guard: a runtime
+	// key `SecretKeySpec("prefix" + variable, ...)` has a BARE IDENTIFIER between the `+`s and does NOT match.
+	// Verified via javac→d8→jadx (HcConcatProbe).
+
+	private static final Pattern LITERAL_CONCAT_CHAIN = HardcodedCryptoScanCommand.LITERAL_CONCAT_CHAIN;
+
+	@Test
+	void literalConcatChainMatchesTwoLiteralJoin() {
+		// Real jadx partial-fold form (HcConcatProbe): `(("MySecret") + "Key123456")` — two quoted literals
+		// joined by `+`, with optional parens around each. The inline arm (single literal) misses; this chain
+		// pattern matches.
+		assertTrue(LITERAL_CONCAT_CHAIN.matcher(
+				"        new SecretKeySpec(((\"MySecret\") + \"Key123456\").getBytes(), \"AES\");").find(),
+				"a two-literal concat chain (partial-fold re-assignment) must match (was a silent FN)");
+		assertTrue(LITERAL_CONCAT_CHAIN.matcher("        String k = \"prefix\" + \"suffix\";").find(),
+				"a plain two-literal concat must match");
+	}
+
+	@Test
+	void literalConcatChainRejectsRuntimeKeyWithIdentifier() {
+		// FP guard: a RUNTIME key `SecretKeySpec("prefix" + str, ...)` has a BARE IDENTIFIER (str) between the
+		// `+`s, not a second literal. LITERAL_CONCAT_CHAIN must NOT match — this is what stops the CONCAT
+		// block from false-positiving a runtime key.
+		assertFalse(LITERAL_CONCAT_CHAIN.matcher(
+				"        new SecretKeySpec((\"prefix\" + str).getBytes(), \"AES\");").find(),
+				"a runtime key with a bare identifier between the +s must NOT match the concat chain");
+		assertFalse(LITERAL_CONCAT_CHAIN.matcher("        String u = \"http://\" + host;").find(),
+				"a literal+variable concat must NOT match the concat chain");
+	}
+
+	/** Mirrors the execute() class-scope AND block: CRYPTO_KEY_SINK ∧ LITERAL_CONCAT_CHAIN. */
+	private boolean concatKeySignal(String code) {
+		return HardcodedCryptoScanCommand.CRYPTO_KEY_SINK.matcher(code).find()
+				&& LITERAL_CONCAT_CHAIN.matcher(code).find();
+	}
+
+	@Test
+	void concatKeySignalFiresForPartialFoldKeyAndRejectsRuntimeKey() {
+		// The class-scope AND: a partial-fold hardcoded key (sink + two-literal concat) fires; a runtime key
+		// (sink + literal+variable, no two-literal concat) does NOT — the AND's pure-literal arm is the guard.
+		String partialFoldKey = "        new SecretKeySpec(((\"MySecret\") + \"Key123456\").getBytes(), \"AES\");\n";
+		String runtimeKey = "        new SecretKeySpec((\"prefix\" + str).getBytes(), \"AES\");\n";
+		assertTrue(concatKeySignal(partialFoldKey),
+				"a partial-fold hardcoded key (sink + two-literal concat) must fire");
+		assertFalse(concatKeySignal(runtimeKey),
+				"a runtime key (sink + literal+variable) must NOT fire the concat block");
+	}
+
+	// ---- HardcodedCryptoScanCommand: inline-arm FP guard (30th dim: runtime key false-positive) ----
+	// The inline `SecretKeySpec("...")` arm used to match the leading literal of a RUNTIME key
+	// `SecretKeySpec(("prefix" + str)...)` — it matched `"prefix"` and ignored the trailing `+ str`, so a
+	// runtime key was false-positived as hardcoded_symmetric_key HIGH. The arm now anchors the literal as
+	// SELF-CONTAINED in the sink arg: the literal must be followed by `.getBytes` / `,` / `)` (NOT `+ var`).
+	// This keeps the existing TPs (`"key".getBytes()`, `("folded").getBytes()`, `"key", "AES"`) and rejects
+	// the runtime-key FP. Verified via javac→d8→jadx (HcRtKeyProbe: count dropped 1→0).
+
+	@Test
+	void inlineArmKeepsSelfContainedLiteralTps() {
+		// The arm still fires on a literal that is self-contained in the sink arg, in all three real jadx
+		// forms: `"key".getBytes()`, the extra-paren folded form `("folded").getBytes()`, and the two-arg
+		// `("key", "AES")` form.
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("        new SecretKeySpec(\"key\".getBytes(), \"AES\");").find(),
+				"a self-contained literal key `.getBytes` form must still fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher(
+				"        new SecretKeySpec((\"MySuperSecretKey\").getBytes(), \"AES\");").find(),
+				"the extra-paren folded literal form must still fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("        new SecretKeySpec(\"hardcoded-key\", \"AES\");").find(),
+				"the two-arg `(\"key\", \"AES\")` form must still fire");
+	}
+
+	@Test
+	void inlineArmRejectsRuntimeKeyConcatFp() {
+		// FP guard: `SecretKeySpec(("prefix" + str)...)` — the literal `"prefix"` is followed by ` + str`
+		// (a runtime concat), NOT by `.getBytes`/`,`/`)`. The anchored arm must NOT match it — a runtime key
+		// assembled from a literal prefix + a variable is NOT a hardcoded key.
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher(
+				"        new SecretKeySpec((\"prefix\" + str).getBytes(), \"AES\");").find(),
+				"a runtime key `(\"prefix\" + str)` must NOT fire the inline arm (was a HIGH FP)");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher(
+				"        new SecretKeySpec(\"prefix\" + str, \"AES\");").find(),
+				"a runtime two-arg key `\"prefix\" + str` must NOT fire the inline arm");
+	}
+
 	// ---- HardcodedCryptoScanCommand: enum-constructor key (27th dim: enum constant literal) ----
 	// A hardcoded key stored as an enum constant's constructor argument `AES_KEY("MyEnumSecretKey...")`
 	// decompiles with the literal in the enum-constant declaration — NOT a field `String KEY = "..."` (so

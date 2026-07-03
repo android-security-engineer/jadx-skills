@@ -129,7 +129,13 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			// javac/d8 constant-folds the chain and jadx emits `SecretKeySpec(("MySuperSecretKey123456").getBytes(), "AES")`
 			// — an EXTRA paren around the folded literal. Without `\(?` this high-severity rule missed the
 			// most common key-obfuscation trick. Verified via javac→d8→jadx.
-			"SecretKeySpec\\s*\\(\\s*\\(?\\s*(\"[^\"]+\"|new\\s+byte)|"
+			// The literal must be SELF-CONTAINED in the sink arg: anchored by a trailing `\.getBytes` / `,` /
+			// `)` so a RUNTIME key `SecretKeySpec("prefix" + variable, ...)` (literal then `+ identifier`) does
+			// NOT match — without this anchor the arm matched the leading `"prefix"` literal and false-positived
+			// a runtime key as hardcoded. The literal-concat obfuscation form `SecretKeySpec(("a" + "b")...)` is
+			// NOT a single literal and is handled by the LITERAL_CONCAT_CHAIN cross-line block, not this arm.
+			// (30th audit dimension — FP guard on the inline arm.)
+			"SecretKeySpec\\s*\\(\\s*\\(?\\s*\"[^\"]+\"\\s*(?:\\.getBytes|,|\\))|"
 					+ "AES_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
 					+ "SECRET_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
 					+ "ENCRYPTION_KEY\\d*\\s*=\\s*\"[^\"]+\"|"
@@ -230,6 +236,22 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 	 */
 	static final Pattern LOCAL_BYTE_FROM_STRING = Pattern.compile(
 			"byte\\[\\]\\s*(\\w+)\\s*=\\s*\"[^\"]{8,}\"\\.getBytes\\s*\\(");
+	/**
+	 * A string-literal concatenation chain — jadx's PARTIAL-fold form of a hardcoded key built by
+	 * re-assignment: {@code key = "My"; key = key + "Secret"; key = key + "Key123456";
+	 * new SecretKeySpec(key.getBytes(), "AES")} decompiles as
+	 * {@code new SecretKeySpec((("MySecret") + "Key123456").getBytes(), "AES")} — TWO literals joined by
+	 * {@code +} (jadx folds the first two re-assignments but NOT the final concat into one literal). The
+	 * inline {@code SecretKeySpec("...")} arm expects a SINGLE literal and misses this — a silent FN on a
+	 * high-severity hardcoded key. This pattern matches a quoted literal, optional {@code )}/whitespace,
+	 * {@code +}, optional {@code (}/whitespace, then another quoted literal — the pure-literal-concat
+	 * signature. Used at class scope alongside a {@link #CRYPTO_KEY_SINK} precondition: the class-level AND
+	 * (sink present ∧ literal-concat present) is the FP guard — a runtime key {@code SecretKeySpec("a" +
+	 * variable, ...)} has a BARE IDENTIFIER between the {@code +}s (not two literals) and does NOT match.
+	 * Package-private for testing (30th audit dimension — HcConcatProbe).
+	 */
+	static final Pattern LITERAL_CONCAT_CHAIN = Pattern.compile(
+			"\"[^\"]+\"\\s*\\)?\\s*\\+\\s*\\(?\\s*\"[^\"]+\"");
 	/**
 	 * Hardcoded GCM nonce. The inline {@code GCMParameterSpec(bits, "...")} arm allows an optional
 	 * {@code (} after the comma: when the nonce is assembled via StringBuilder.append(...).append(...)
@@ -453,6 +475,26 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						hasHardcodedKey = true;
 					}
 				}
+			}
+
+			// Literal-concatenation chain (30th audit dimension): a key built by RE-ASSIGNMENT
+			// (`key = "My"; key = key + "Secret"; key = key + "Key123456"; new SecretKeySpec(key.getBytes(),...)`)
+			// decompiles as `new SecretKeySpec((("MySecret") + "Key123456").getBytes(), "AES")` — jadx PARTIALLY
+			// folds (first two re-assignments merge) but leaves the final concat as two literals joined by `+`.
+			// The inline `SecretKeySpec("...")` arm expects a SINGLE literal and misses this — a silent FN on a
+			// high-severity hardcoded key. Recover via class-scope AND: a crypto-key sink (SecretKeySpec/init/Mac)
+			// ∧ a pure-literal-concat chain ("lit") + "lit" / "lit" + "lit" — the concat signature. The
+			// pure-literal requirement is the FP guard: a runtime key `SecretKeySpec("a" + variable, ...)` has
+			// a BARE IDENTIFIER between the `+`s (not two literals) and does NOT match LITERAL_CONCAT_CHAIN.
+			if (findings.size() < limit
+					&& CRYPTO_KEY_SINK.matcher(code).find()
+					&& LITERAL_CONCAT_CHAIN.matcher(code).find()) {
+				findings.add(finding("hardcoded_symmetric_key", "high", fullName, 0,
+						"Hardcoded key material assembled from concatenated string literals and flowing to "
+								+ "a crypto sink — extractable from decompiled code; use Android Keystore or "
+								+ "secure key derivation"));
+				highSeverityCount++;
+				hasHardcodedKey = true;
 			}
 		}
 
