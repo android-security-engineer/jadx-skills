@@ -92,10 +92,13 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 	 */
 	static final Pattern HARDCODED_IV = Pattern.compile(
 			// The inline `IvParameterSpec("...")` arm allows an optional `(` after `\s*`: when an IV is
-			// assembled via StringBuilder.append("part1").append("part2") (a common obfuscation idiom),
-			// javac/d8 constant-folds the chain and jadx emits `IvParameterSpec(("0102030405060708").getBytes())`
-			// — an EXTRA paren around the folded literal. Without `\(?` the inline arm missed this form
-			// (a high-severity FN on the most common key/IV obfuscation trick). Verified via javac→d8→jadx.
+			// assembled via SEQUENTIAL StringBuilder appends (`sb.append("01020304"); sb.append("05060708");`),
+			// javac/d8 constant-folds them and jadx emits `IvParameterSpec(("0102030405060708").getBytes())`
+			// — an EXTRA paren around the folded literal. (Note: only SEQUENTIAL `sb.append(a); sb.append(b);`
+			// folds — a CHAINED `sb.append(a).append(b)` does NOT fold and the sink line keeps no literal;
+			// that chain form is a known FN needing intraprocedural taint, not reachable by this regex arm.)
+			// Without `\(?` the inline arm missed this folded form (a high-severity FN on a common key/IV
+			// obfuscation trick). Verified via javac→d8→jadx.
 			"IvParameterSpec\\s*\\(\\s*\\(?\\s*(new\\s+byte\\[|\"[^\"]{8,}\")|"
 					+ "IV\\s*=\\s*\"[^\"]{8,}\"|"
 					+ "initVector\\s*=\\s*\"[^\"]{8,}\"|"
@@ -125,10 +128,13 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 	 */
 	static final Pattern HARDCODED_SYMMETRIC_KEY = Pattern.compile(
 			// The inline `SecretKeySpec("...")` arm allows an optional `(` after `\s*`: when a key is
-			// assembled via StringBuilder.append("part1").append("part2") (a common obfuscation idiom),
-			// javac/d8 constant-folds the chain and jadx emits `SecretKeySpec(("MySuperSecretKey123456").getBytes(), "AES")`
-			// — an EXTRA paren around the folded literal. Without `\(?` this high-severity rule missed the
-			// most common key-obfuscation trick. Verified via javac→d8→jadx.
+			// assembled via SEQUENTIAL StringBuilder appends (`sb.append("part1"); sb.append("part2");`),
+			// javac/d8 constant-folds them and jadx emits `SecretKeySpec(("MySuperSecretKey123456").getBytes(), "AES")`
+			// — an EXTRA paren around the folded literal. (Note: only SEQUENTIAL `sb.append(a); sb.append(b);`
+			// folds — a CHAINED `sb.append(a).append(b)` does NOT fold and the sink line keeps no literal;
+			// that chain form is a known FN needing intraprocedural taint, not reachable by this regex arm.)
+			// Without `\(?` this high-severity rule missed this folded key-obfuscation form.
+			// Verified via javac→d8→jadx.
 			// The literal must be SELF-CONTAINED in the sink arg: anchored by a trailing `\.getBytes` / `,` /
 			// `)` so a RUNTIME key `SecretKeySpec("prefix" + variable, ...)` (literal then `+ identifier`) does
 			// NOT match — without this anchor the arm matched the leading `"prefix"` literal and false-positived
@@ -254,11 +260,12 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			"\"[^\"]+\"\\s*\\)?\\s*\\+\\s*\\(?\\s*\"[^\"]+\"");
 	/**
 	 * Hardcoded GCM nonce. The inline {@code GCMParameterSpec(bits, "...")} arm allows an optional
-	 * {@code (} after the comma: when the nonce is assembled via StringBuilder.append(...).append(...)
-	 * (a common obfuscation idiom), javac/d8 constant-folds the chain and jadx emits
+	 * {@code (} after the comma: when the nonce is assembled via SEQUENTIAL StringBuilder appends
+	 * ({@code sb.append("01020304"); sb.append("050607");}), javac/d8 constant-folds them and jadx emits
 	 * {@code GCMParameterSpec(128, ("01020304050607").getBytes())} — an EXTRA paren around the folded
-	 * literal. Without {@code \(?} this high-severity rule missed the obfuscated form. Verified via
-	 * javac&#8594;d8&#8594;jadx. Package-private for testing.
+	 * literal. (Only SEQUENTIAL appends fold; a CHAINED {@code sb.append(a).append(b)} does NOT fold and is
+	 * a known FN needing intraprocedural taint.) Without {@code \(?} this high-severity rule missed the
+	 * obfuscated form. Verified via javac&#8594;d8&#8594;jadx. Package-private for testing.
 	 */
 	static final Pattern HARDCODED_NONCE = Pattern.compile(
 			"GCMParameterSpec\\s*\\(\\s*[0-9]+\\s*,\\s*\\(?\\s*(new\\s+byte\\[|\"[^\"]+\")|"
