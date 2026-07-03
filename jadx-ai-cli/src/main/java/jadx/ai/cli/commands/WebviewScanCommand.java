@@ -164,8 +164,12 @@ public class WebviewScanCommand extends AbstractCommand {
 
 	// Class-level (multi-line) signal: an onReceivedSslError override that calls handler.proceed()
 	// accepts ANY invalid TLS certificate — trivial MITM. The method signature and the proceed()
-	// call sit on different lines, so the per-line rules above can't express it.
-	private static final Pattern SSL_PROCEED = Pattern.compile("\\.proceed\\s*\\(");
+	// call sit on different lines, so the per-line rules above can't express it. The handler variable
+	// name is captured from the onReceivedSslError(...) signature (jadx renames it to a type-derived
+	// name) and bound to <handlerName>.proceed( so an UNRELATED stepper.proceed()/viewPager.proceed()
+	// elsewhere in the class does not false-positive (31st audit dim). Package-private for testing.
+	static final Pattern SSL_ERROR_HANDLER = Pattern.compile(
+			"onReceivedSslError\\s*\\([^)]*SslErrorHandler\\s+(\\w+)\\s*[,)]");
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -241,12 +245,27 @@ public class WebviewScanCommand extends AbstractCommand {
 	}
 
 	/**
-	 * True if a class overrides {@code onReceivedSslError} and calls {@code handler.proceed()} — the
-	 * blind-accept-any-cert pattern. Requires both tokens so a correct handler that calls
-	 * {@code cancel()} is not flagged.
+	 * True if a class overrides {@code onReceivedSslError} and the SAME captured handler variable calls
+	 * {@code .proceed(} — the blind-accept-any-cert pattern. The handler name is captured from the
+	 * {@code onReceivedSslError(..., SslErrorHandler <name>, ...)} signature (jadx renames it), so an
+	 * UNRELATED {@code stepper.proceed()} / {@code viewPager.proceed()} elsewhere in the class does NOT
+	 * fire — only the captured handler variable proceeding past the TLS error is a real bypass. A correct
+	 * handler that calls {@code cancel()} never matches (cancel != proceed). Package-private for testing.
 	 */
 	static boolean hasSslBypass(String code) {
-		return code.contains("onReceivedSslError") && SSL_PROCEED.matcher(code).find();
+		if (code == null || !code.contains("onReceivedSslError")) {
+			return false;
+		}
+		java.util.regex.Matcher h = SSL_ERROR_HANDLER.matcher(code);
+		while (h.find()) {
+			String handlerName = h.group(1);
+			java.util.regex.Pattern handlerProceed = java.util.regex.Pattern.compile(
+					java.util.regex.Pattern.quote(handlerName) + "\\.proceed\\s*\\(");
+			if (handlerProceed.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** 1-based line number of the first line containing {@code needle}, or 0 if none. */

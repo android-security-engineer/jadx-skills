@@ -173,4 +173,55 @@ class NetworkTrafficAnonVerifierAndCleartextTest {
 				"two cleartext_http URLs on two lines must BOTH report (was a silent FN: the old "
 						+ "per-class-per-kind dedup reported only the first): " + findings.size());
 	}
+
+	// --- 31st audit dimension: verify-bridge binding (lambda hostname-verifier FP guard) ---
+	// A class that installs a REAL verifier via hostnameVerifier(realVerifier) AND has an UNRELATED
+	// Predicate<String> p = s -> true (desugared to the SAME lambda$X$N(){return true;} shape, but called
+	// from a test() bridge, never verify()) was false-positived no_hostname_verify HIGH by the old block
+	// (it fired on ANY class-scope return-true lambda alongside a hostnameVerifier( installer). The
+	// verify-bridge binding fixes this: the return-true lambda must be called from a verify(...) bridge.
+	// Verified vs real javac→d8→jadx (HvFp1b probe: count dropped 1→0; NtTp TP probe: count=1).
+
+	/** Mirrors the execute() lambda-form block: HOSTNAME_VERIFIER_CALL ∧ lambdaVerifierBypass. */
+	private static boolean lambdaBypass(String code) {
+		return NetworkTrafficScanCommand.HOSTNAME_VERIFIER_CALL.matcher(code).find()
+				&& NetworkTrafficScanCommand.lambdaVerifierBypass(code);
+	}
+
+	@Test
+	void lambdaVerifierBypassFiresForOkHttpLambdaBypass() {
+		// Real jadx form (NtTp probe): OkHttp builder `.hostnameVerifier(new HostnameVerifier(){ verify()
+		// bridges to lambda$build$0(){return true;} })`. The verify-bridge binding holds → fires.
+		String code = "class NtTp {\n"
+				+ "  public Object build() {\n"
+				+ "    return new OkHttpClient.Builder().hostnameVerifier(new HostnameVerifier() {\n"
+				+ "      public final boolean verify(String str, SSLSession sSLSession) {\n"
+				+ "        return NtTp.lambda$build$0(str, sSLSession);\n"
+				+ "      }\n"
+				+ "    }).build();\n"
+				+ "  }\n"
+				+ "  static boolean lambda$build$0(String str, SSLSession sSLSession) { return true; }\n"
+				+ "}";
+		assertTrue(lambdaBypass(code),
+				"a desugared lambda hostname verifier (verify-bridge to return-true lambda) must fire");
+	}
+
+	@Test
+	void lambdaVerifierBypassRejectsUnrelatedPredicateLambda() {
+		// Real jadx form (HvFp1b probe): real verifier install + unrelated Predicate return-true lambda
+		// (called from a TEST bridge, not verify()). The binding must reject it.
+		String code = "class HvFp1b {\n"
+				+ "  public void install(HostnameVerifier hostnameVerifier) throws Exception {\n"
+				+ "    new CfgBuilder().hostnameVerifier(hostnameVerifier).apply();\n"
+				+ "  }\n"
+				+ "  static boolean lambda$makeFlag$0(String str) { return true; }\n"
+				+ "  public Predicate<String> makeFlag() {\n"
+				+ "    return new Predicate() {\n"
+				+ "      public final boolean test(Object obj) { return HvFp1b.lambda$makeFlag$0((String) obj); }\n"
+				+ "    };\n"
+				+ "  }\n"
+				+ "}";
+		assertFalse(lambdaBypass(code),
+				"a real verifier install + an unrelated Predicate return-true lambda (test bridge) must NOT fire");
+	}
 }

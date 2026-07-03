@@ -147,7 +147,17 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 	 * {@code LAMBDA_TRUE}. Package-private for testing (25th audit dimension).
 	 */
 	static final Pattern LAMBDA_HOSTNAME_VERIFIER_TRUE = Pattern.compile(
-			"lambda\\$\\w+\\$\\d+\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
+			"(lambda\\$\\w+\\$\\d+)\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
+	/**
+	 * A {@code verify(...)} bridge body that delegates to a synthetic {@code lambda$X$N(...)} — jadx's form
+	 * for a desugared {@code HostnameVerifier} lambda. The bridge body is {@code return X.lambda$m$N(...);}
+	 * (NOT {@code return true;} — that is {@link #ANON_HOSTNAME_VERIFIER_TRUE}), so the only form-stable way
+	 * to tie a return-true synthetic lambda to a hostname verifier is to confirm that very lambda method
+	 * name is called from a {@code verify(...)} bridge. Captures the lambda method name (group 1) for the
+	 * binding. Mirrors {@code SslScan}'s {@code VERIFY_BRIDGE_LAMBDA}. Package-private for testing.
+	 */
+	static final Pattern VERIFY_BRIDGE_LAMBDA = Pattern.compile(
+			"verify\\s*\\([^)]*\\)\\s*\\{[^}]*?(lambda\\$\\w+\\$\\d+)\\s*\\(");
 	private static final Pattern OKHTTP_BUILDER = Pattern.compile("OkHttpClient\\.Builder");
 	private static final Pattern OKHTTP_SSL = Pattern.compile(
 			"sslSocketFactory|hostnameVerifier|connectionSpecs|certificatePinner");
@@ -266,13 +276,15 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 			//  (b) LAMBDA_HOSTNAME_VERIFIER_TRUE — a desugared lambda `(h,s)->true`, which d8 lowers to an
 			//      anonymous verifier whose verify() bridges to a synthetic `lambda$m$N(){ return true; }`
 			//      method; the inline body has no `return true;`, so (a) misses it — was a silent FN.
-			//      Gated by HOSTNAME_VERIFIER_CALL so an unrelated synthetic lambda$m$N does not fire.
+			//      Gated by HOSTNAME_VERIFIER_CALL so an unrelated synthetic lambda$m$N does not fire, AND
+			//      bound to a verify(...) bridge call so an unrelated Predicate.test() lambda (same lambda
+			//      shape, called from test() not verify()) does not false-positive (31st audit dim).
 			// Report before the insecure_okhttp early-out so a TLS-configured builder that also installs a
 			// bypass verifier still fires. (25th audit dimension: jadx lambda-desugar form mismatch.)
 			if (findings.size() < limit
 					&& (ANON_HOSTNAME_VERIFIER_TRUE.matcher(code).find()
 							|| (HOSTNAME_VERIFIER_CALL.matcher(code).find()
-									&& LAMBDA_HOSTNAME_VERIFIER_TRUE.matcher(code).find()))) {
+									&& lambdaVerifierBypass(code)))) {
 				findings.add(finding("no_hostname_verify", "high", fullName, 0,
 						"HostnameVerifier that unconditionally returns true (anonymous class or desugared "
 								+ "lambda) — does not verify the server certificate matches the expected "
@@ -363,6 +375,29 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 		data.put("hasCleartextTraffic", hasCleartextTraffic);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * True iff a return-true synthetic {@code lambda$X$N} is the body of a {@code verify(...)} bridge — i.e.
+	 * the return-true lambda is actually a HostnameVerifier (called from {@code verify}), not an unrelated
+	 * {@code Predicate.test} lambda (desugared to the same {@code lambda$X$N(){return true;}} shape but
+	 * called from {@code test()}, never {@code verify()}). Mirrors the execute() cross-line binding and
+	 * {@code SslScan}'s {@code lambdaVerifierBypass}. Package-private for testing.
+	 */
+	static boolean lambdaVerifierBypass(String code) {
+		if (code == null || code.isEmpty()) {
+			return false;
+		}
+		java.util.regex.Matcher bridge = VERIFY_BRIDGE_LAMBDA.matcher(code);
+		while (bridge.find()) {
+			String lambdaName = bridge.group(1);
+			java.util.regex.Pattern retTrue = java.util.regex.Pattern.compile(
+					java.util.regex.Pattern.quote(lambdaName) + "\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
+			if (retTrue.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String kind, String severity, String className, int line, String detail) {

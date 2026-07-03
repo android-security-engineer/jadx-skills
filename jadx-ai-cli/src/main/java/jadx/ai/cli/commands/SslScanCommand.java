@@ -82,19 +82,51 @@ public class SslScanCommand extends AbstractCommand {
 	 * <b>synthetic bridge</b> — and the real {@code return true;} lives in the synthetic
 	 * {@code lambda$m$N} method, whose name is never {@code verify}. So {@link #VERIFY_TRUE} matches
 	 * neither the bridge nor the synthetic method. This pattern catches the synthetic
-	 * {@code lambda$name$index(...)\{ return true; }} method; paired with a class-scope
-	 * {@code hostnameVerifier(} call it is the lambda-form hostname bypass. Package-private for testing.
+	 * {@code lambda$name$index(...)\{ return true; }} method (group 1 = the lambda method name) so the
+	 * cross-line block can BIND it to a {@code verify(...)} bridge call — the form-stable signal that the
+	 * return-true lambda is actually a HOSTNAME VERIFIER (not an unrelated {@code Predicate.test} lambda
+	 * that also desugars to {@code lambda$X$N(){ return true; }}). Without this binding the old block fired
+	 * on ANY class-scope {@code return true;} lambda alongside a {@code hostnameVerifier(} installer call,
+	 * false-positiving a class that installs a REAL verifier and separately has an unrelated
+	 * {@code Predicate<String> p = s -> true} (desugared to the same lambda shape). Package-private for testing.
 	 */
 	static final Pattern LAMBDA_TRUE = Pattern.compile(
-			"lambda\\$\\w+\\$\\d+\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
-	/** A {@code hostnameVerifier(} installer call (OkHttp builder). Class-scope gate for LAMBDA_TRUE. */
-	static final Pattern HOSTNAME_VERIFIER_CALL = Pattern.compile("hostnameVerifier\\s*\\(");
+			"(lambda\\$\\w+\\$\\d+)\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
+	/** A hostname-verifier installer/constructor — class-scope gate for LAMBDA_TRUE. Matches the OkHttp
+	 * builder call {@code .hostnameVerifier(} AND a direct {@code new HostnameVerifier} anonymous-class
+	 * construction (jadx's form for {@code new HostnameVerifier(){ public boolean verify(...){...} }}) —
+	 * both are entry points that wire a lambda verifier in. The gate is a coarse prefilter; the real FP
+	 * guard is the {@link #lambdaVerifierBypass} binding (the return-true lambda must be called from a
+	 * {@code verify(...)} bridge), so widening the gate to the constructor form does not add FPs.
+	 * Package-private for testing. */
+	static final Pattern HOSTNAME_VERIFIER_CALL = Pattern.compile("hostnameVerifier\\s*\\(|new\\s+HostnameVerifier\\b");
+	/**
+	 * A {@code verify(...)} bridge body that delegates to a synthetic {@code lambda$X$N(...)} — jadx's form
+	 * for a desugared {@code HostnameVerifier} lambda. The bridge's body is {@code return X.lambda$m$N(...);}
+	 * (NOT {@code return true;} — that is {@link #VERIFY_TRUE}), so the only form-stable way to tie a
+	 * return-true synthetic lambda to a hostname verifier is to confirm that very lambda method name is
+	 * called from a {@code verify(...)} bridge. Captures the lambda method name (group 1) for the binding.
+	 * Package-private for the binding test.
+	 */
+	static final Pattern VERIFY_BRIDGE_LAMBDA = Pattern.compile(
+			"verify\\s*\\([^)]*\\)\\s*\\{[^}]*?(lambda\\$\\w+\\$\\d+)\\s*\\(");
 	private static final Pattern ALLOW_ALL_VERIFIER = Pattern.compile(
 			"ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier|NullHostnameVerifier|NoopHostnameVerifier");
 
 	// WebView TLS error suppression: onReceivedSslError handler that proceeds anyway.
 	private static final Pattern SSL_ERROR = Pattern.compile("onReceivedSslError");
-	private static final Pattern PROCEED = Pattern.compile("\\.proceed\\s*\\(");
+	/**
+	 * Captures the {@code SslErrorHandler} parameter name from an {@code onReceivedSslError(...)} signature
+	 * (group 1) so the cross-line block can BIND {@code <handlerName>.proceed(} to it. jadx renames the
+	 * param to a type-derived name ({@code sslErrorHandler}/{@code sSLHandler}/{@code handler}) so the name
+	 * is not predictable — it must be captured, not hard-coded. Without this binding the old block fired on
+	 * ANY class-scope {@code .proceed(} alongside {@code onReceivedSslError} — a class whose handler
+	 * correctly calls {@code cancel()} but has an UNRELATED {@code stepper.proceed()} (a step-runner, a
+	 * ViewPager, a MediaPlayer) was false-positived {@code webview_ssl_error} high. The binding ensures only
+	 * the SAME handler variable proceeding past the TLS error fires. Package-private for the binding test.
+	 */
+	static final Pattern SSL_ERROR_HANDLER = Pattern.compile(
+			"onReceivedSslError\\s*\\([^)]*SslErrorHandler\\s+(\\w+)\\s*[,)]");
 
 	// Setters that wire a custom verifier/socket factory in.
 	private static final Pattern SET_VERIFIER = Pattern.compile(
@@ -181,20 +213,28 @@ public class SslScanCommand extends AbstractCommand {
 		// Lambda-form hostname bypass: d8 desugars hostnameVerifier((h,s) -> true) into an anonymous
 		// HostnameVerifier whose verify() bridges to a synthetic lambda$m$N method holding the real
 		// `return true;`. VERIFY_TRUE sees neither (verify body is the bridge call, synthetic method
-		// isn't named verify), so we catch the synthetic method + the installer call. ONE/class.
+		// isn't named verify). We catch the synthetic return-true lambda AND bind it to a verify(...) bridge
+		// call — the form-stable signal that the return-true lambda is a HOSTNAME VERIFIER, not an unrelated
+		// Predicate.test() lambda (which desugars to the same lambda$X$N(){return true;} shape but is called
+		// from a test() bridge, never verify()). Without the binding the old block fired on ANY class-scope
+		// return-true lambda alongside a hostnameVerifier( installer — a class installing a REAL verifier and
+		// separately having an unrelated `Predicate<String> p = s -> true` was false-positived high. ONE/class.
 		if (tlsClass
 				&& HOSTNAME_VERIFIER_CALL.matcher(code).find()
-				&& LAMBDA_TRUE.matcher(code).find()) {
+				&& lambdaVerifierBypass(code)) {
 			Matcher m = LAMBDA_TRUE.matcher(code);
 			if (m.find() && findings.size() < limit) {
 				findings.add(finding(cls, lineNumberAt(code, m.start()), "hostname_verifier", "high",
 						"Lambda hostname verifier unconditionally returns true (desugared to synthetic "
-								+ "lambda$m$N) — hostname check disabled (MITM)"));
+								+ "lambda$m$N, called from the verify() bridge) — hostname check disabled (MITM)"));
 			}
 		}
 
-		// WebView: onReceivedSslError that proceeds past the error.
-		if (findings.size() < limit && SSL_ERROR.matcher(code).find() && PROCEED.matcher(code).find()) {
+		// WebView: onReceivedSslError that proceeds past the error. The handler variable name is captured
+		// from the onReceivedSslError(...) signature and bound to <handlerName>.proceed( — so a class whose
+		// handler correctly calls cancel() but has an UNRELATED stepper.proceed() / viewPager.proceed() does
+		// NOT fire (the .proceed( must be on the SAME SslErrorHandler variable). ONE/class.
+		if (findings.size() < limit && sslErrorProceeds(code)) {
 			findings.add(finding(cls, lineOf(code, SSL_ERROR.matcher(code)), "webview_ssl_error", "high",
 					"onReceivedSslError calls handler.proceed() — WebView ignores invalid TLS certs (MITM)"));
 		}
@@ -211,6 +251,52 @@ public class SslScanCommand extends AbstractCommand {
 		while (m.find() && findings.size() < limit) {
 			findings.add(finding(cls, lineNumberAt(code, m.start()), kind, severity, detail));
 		}
+	}
+
+	/**
+	 * True iff a return-true synthetic {@code lambda$X$N} is the body of a {@code verify(...)} bridge — i.e.
+	 * the return-true lambda is actually a HostnameVerifier (called from {@code verify}), not an unrelated
+	 * {@code Predicate.test} lambda (desugared to the same {@code lambda$X$N(){return true;}} shape but
+	 * called from {@code test()}, never {@code verify()}). Mirrors the execute() cross-line binding.
+	 * Package-private for testing.
+	 */
+	static boolean lambdaVerifierBypass(String code) {
+		if (code == null || code.isEmpty()) {
+			return false;
+		}
+		Matcher bridge = VERIFY_BRIDGE_LAMBDA.matcher(code);
+		while (bridge.find()) {
+			String lambdaName = bridge.group(1);
+			// The lambda method named `lambdaName` must itself be the return-true synthetic method.
+			java.util.regex.Pattern retTrue = java.util.regex.Pattern.compile(
+					java.util.regex.Pattern.quote(lambdaName) + "\\s*\\([^)]*\\)\\s*\\{\\s*return\\s+true\\s*;");
+			if (retTrue.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True iff an {@code onReceivedSslError(...)} handler variable calls {@code .proceed(} on the SAME
+	 * variable captured from the signature — not an unrelated {@code stepper.proceed()} / {@code
+	 * viewPager.proceed()} elsewhere in the class. Mirrors the execute() cross-line binding.
+	 * Package-private for testing.
+	 */
+	static boolean sslErrorProceeds(String code) {
+		if (code == null || code.isEmpty() || !SSL_ERROR.matcher(code).find()) {
+			return false;
+		}
+		Matcher h = SSL_ERROR_HANDLER.matcher(code);
+		while (h.find()) {
+			String handlerName = h.group(1);
+			java.util.regex.Pattern handlerProceed = java.util.regex.Pattern.compile(
+					java.util.regex.Pattern.quote(handlerName) + "\\.proceed\\s*\\(");
+			if (handlerProceed.matcher(code).find()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static int lineOf(String code, Matcher m) {
