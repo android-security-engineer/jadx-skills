@@ -73,8 +73,15 @@ public class AccessibilityScanCommand extends AbstractCommand {
 		}
 	}
 
-	/** High-severity first so the first matching rule on a line wins. */
-	private static final List<Rule> RULES = List.of(
+	/**
+	 * Read-primitive rules (screen scraping / keylogging / window-content capability). These are a
+	 * <em>different threat axis</em> from the write primitives below: a banking trojan's signature
+	 * shape is to read a node AND then act on it. jadx collapses the read-then-act chain onto a
+	 * single line (e.g. {@code node.findAccessibilityNodeInfosByText("password").get(0).performAction(2097152);}),
+	 * so a first-match-wins {@code break} loop would let the read rule preempt the write rule on that
+	 * line. The two axes are reported independently per line instead. Package-private for testing.
+	 */
+	static final List<Rule> READ_RULES = List.of(
 			new Rule("getRootInActiveWindow|findAccessibilityNodeInfosByText|findAccessibilityNodeInfosByViewId|getWindows\\s*\\(",
 					"screen_scrape", "high",
 					"Reads arbitrary on-screen content of any app (getRootInActiveWindow / findAccessibilityNodeInfos...) — the keylogging / overlay-targeting primitive abused by banking trojans"),
@@ -83,15 +90,22 @@ public class AccessibilityScanCommand extends AbstractCommand {
 					"Handles TYPE_VIEW_TEXT_CHANGED (=16) — captures keystrokes / field edits across apps via "
 							+ "the accessibility event stream. The constant is a `static final int` folded to 16 "
 							+ "by javac/d8, so jadx emits `getEventType() == 16` / `case 16:`"),
+			new Rule("canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS",
+					"window_content_capability", "info",
+					"Requests window-content retrieval capability (canRetrieveWindowContent / flagRetrieveInteractiveWindows) — broad read access to other apps' UI"));
+
+	/**
+	 * Write-primitive rules (UI automation / node actions). Orthogonal to the read axis above, so
+	 * scanned separately per line — a line that both reads a node and acts on it must surface BOTH
+	 * signals. Package-private for testing.
+	 */
+	static final List<Rule> WRITE_RULES = List.of(
 			new Rule("performGlobalAction\\s*\\(|dispatchGesture\\s*\\(|GLOBAL_ACTION_",
 					"ui_automation", "high",
 					"Synthesises UI actions (performGlobalAction / dispatchGesture / GLOBAL_ACTION_*) — auto-grants permissions, dismisses warnings, drives taps/gestures programmatically"),
 			new Rule("\\.performAction\\s*\\(|ACTION_CLICK|ACTION_SET_TEXT|ACTION_PASTE",
 					"node_action", "medium",
-					"Programmatically actions another app's widget (AccessibilityNodeInfo.performAction / ACTION_CLICK|SET_TEXT|PASTE) — clicks/fills UI without user input"),
-			new Rule("canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS",
-					"window_content_capability", "info",
-					"Requests window-content retrieval capability (canRetrieveWindowContent / flagRetrieveInteractiveWindows) — broad read access to other apps' UI"));
+					"Programmatically actions another app's widget (AccessibilityNodeInfo.performAction / ACTION_CLICK|SET_TEXT|PASTE) — clicks/fills UI without user input"));
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -129,21 +143,27 @@ public class AccessibilityScanCommand extends AbstractCommand {
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
-				for (Rule r : RULES) {
-					if (!r.pattern.matcher(line).find()) {
-						continue;
-					}
-					findings.add(finding(fullName, i + 1, r.kind, r.severity, r.detail));
-					if ("high".equals(r.severity)) {
-						highSeverityCount++;
-					}
-					if ("screen_scrape".equals(r.kind) || "keylogger".equals(r.kind)) {
-						readsScreen = true;
-					} else if ("ui_automation".equals(r.kind) || "node_action".equals(r.kind)) {
-						automatesUi = true;
-					}
-					break; // one finding per line — first (highest-severity) rule wins
+				int lineNo = i + 1;
+				// Read and write are orthogonal threat axes — a line may both read a node and act on
+				// it (jadx collapses the chain to one line), so each axis is scanned independently.
+				// Within an axis, first (highest-severity) match wins to avoid duplicate noise.
+				matchFirst(READ_RULES, line, lineNo, fullName, findings);
+				if (findings.size() < limit) {
+					matchFirst(WRITE_RULES, line, lineNo, fullName, findings);
 				}
+			}
+		}
+		// Summaries are derived from the collected findings so they reflect BOTH axes even when a
+		// read+write share a single line (the old first-match-wins loop dropped the write side).
+		for (Map<String, Object> f : findings) {
+			if ("high".equals(f.get("severity"))) {
+				highSeverityCount++;
+			}
+			String kind = (String) f.get("kind");
+			if ("screen_scrape".equals(kind) || "keylogger".equals(kind)) {
+				readsScreen = true;
+			} else if ("ui_automation".equals(kind) || "node_action".equals(kind)) {
+				automatesUi = true;
 			}
 		}
 
@@ -155,6 +175,23 @@ public class AccessibilityScanCommand extends AbstractCommand {
 		data.put("automatesUi", automatesUi);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * Appends the first (highest-severity) rule in {@code rules} whose pattern matches {@code line}.
+	 * One finding per axis per line — the caller runs this once for the read axis and once for the
+	 * write axis so a line carrying both a read primitive and a write primitive surfaces both.
+	 * Package-private for testing.
+	 */
+	static void matchFirst(List<Rule> rules, String line, int lineNo, String fullName,
+			List<Map<String, Object>> findings) {
+		for (Rule r : rules) {
+			if (!r.pattern.matcher(line).find()) {
+				continue;
+			}
+			findings.add(finding(fullName, lineNo, r.kind, r.severity, r.detail));
+			return;
+		}
 	}
 
 	private static Map<String, Object> finding(String cls, int line, String kind, String severity, String detail) {
