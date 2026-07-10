@@ -152,10 +152,27 @@ public class EntrypointScanCommand extends AbstractCommand {
 			entrypoints.add(ep);
 		}
 
-		// Launcher activities (with MAIN+LAUNCHER intent filter)
+		// Launcher activities (with MAIN+LAUNCHER intent filter).
+		// `<activity` is a PREFIX of `<activity-alias`, so a bare `split("<activity")` also slices every
+		// `<activity-alias ...>` into a fragment starting with `-alias ...` — an alias that carries a
+		// MAIN+LAUNCHER filter (a legitimate launcher pattern: the alias points at the real activity and
+		// declares the launcher filter) was double-counted as BOTH `launcher-activity` here AND
+		// `activity-alias` in the dedicated loop below. Skip fragments whose remainder starts with
+		// `-alias` so only real <activity> blocks enter this loop. Also truncate each block at the first
+		// `</activity>` so a trailing `<activity-alias>` (whose remainder attaches to the preceding
+		// activity's split fragment) does not leak its intent-filter into the MAIN/LAUNCHER check of the
+		// preceding activity. The same prefix trap was fixed in ManifestSecurityAuditCommand via
+		// `<activity(?!-alias)\b`. (33rd audit dimension — activity-alias double-count.)
 		String[] blocks = xml.split("<activity");
 		for (int i = 1; i < blocks.length; i++) {
+			if (blocks[i].startsWith("-alias")) {
+				continue; // belongs to the <activity-alias> loop below
+			}
 			String block = "<activity" + blocks[i];
+			int close = block.indexOf("</activity>");
+			if (close >= 0) {
+				block = block.substring(0, close);
+			}
 			// Check for MAIN + LAUNCHER
 			boolean hasMain = MAIN_ACTION.matcher(block).find();
 			boolean hasLauncher = LAUNCHER_FILTER.matcher(block).find();

@@ -100,4 +100,50 @@ class EntrypointExportedAttributeTest {
 		assertFalse(firstOfKind(eps, "application").containsKey("exported"),
 				"<application> is not an exported component — no exported field");
 	}
+
+	// ---- 33rd audit dimension: activity-alias double-count (prefix split) ----
+	// `<activity` is a PREFIX of `<activity-alias`, so `split("<activity")` also sliced every
+	// `<activity-alias ...>` into a fragment starting with `-alias ...`. An alias carrying a MAIN+LAUNCHER
+	// filter (a legitimate launcher pattern: alias points at the real activity and declares the filter)
+	// was double-counted as BOTH `launcher-activity` AND `activity-alias`. Fixed by skipping fragments
+	// whose remainder starts with `-alias` and truncating each activity block at its `</activity>`.
+
+	@Test
+	void activityAliasWithLauncherNotDoubleCountedAsLauncherActivity() {
+		// A real launcher activity + an activity-alias that ALSO declares MAIN+LAUNCHER (points at the
+		// real launcher via targetActivity). The alias must appear as `activity-alias` ONLY, not also as
+		// `launcher-activity` — otherwise the alias's MAIN/LAUNCHER filter leaked into the preceding
+		// activity's split fragment.
+		String xml = "<application>"
+				+ "<activity android:name=\".RealLauncher\">"
+				+ "<intent-filter><action android:name=\"android.intent.action.MAIN\"/>"
+				+ "<category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>"
+				+ "</activity>"
+				+ "<activity-alias android:name=\".LauncherAlias\" android:targetActivity=\".RealLauncher\">"
+				+ "<intent-filter><action android:name=\"android.intent.action.MAIN\"/>"
+				+ "<category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>"
+				+ "</activity-alias>"
+				+ "</application>";
+		List<Map<String, Object>> eps = EntrypointScanCommand.parseManifestEntrypoints(xml);
+		long launcherCount = eps.stream().filter(e -> "launcher-activity".equals(e.get("kind"))).count();
+		assertEquals(1, launcherCount,
+				"only the REAL activity must count as launcher-activity; the alias must not double-count (was 2)");
+		assertEquals(".RealLauncher", firstOfKind(eps, "launcher-activity").get("className"));
+		assertTrue(eps.stream().anyMatch(e -> "activity-alias".equals(e.get("kind"))
+						&& ".LauncherAlias".equals(e.get("className"))),
+				"the alias must appear exactly once as activity-alias");
+	}
+
+	@Test
+	void plainActivityAliasDoesNotProduceLauncherActivity() {
+		// An activity-alias WITHOUT a launcher filter — must produce NO launcher-activity entry (the
+		// `-alias` fragment is skipped) and one activity-alias entry.
+		String xml = "<application>"
+				+ "<activity-alias android:name=\".Alias\" android:targetActivity=\".Target\"/>"
+				+ "</application>";
+		List<Map<String, Object>> eps = EntrypointScanCommand.parseManifestEntrypoints(xml);
+		assertFalse(eps.stream().anyMatch(e -> "launcher-activity".equals(e.get("kind"))),
+				"a bare activity-alias with no launcher filter must NOT produce a launcher-activity entry");
+		assertEquals(".Alias", firstOfKind(eps, "activity-alias").get("className"));
+	}
 }

@@ -101,11 +101,27 @@ public class BackupScanCommand extends AbstractCommand {
 				// allowBackup
 				String allowBackupStr = ManifestUtil.extractFirst(appAttrs, ATTR_ALLOW_BACKUP.pattern());
 				if (allowBackupStr == null) {
-					// Default is true for apps targeting API < 31
-					allowsBackup = true;
-					findings.add(finding("allowBackup_default", "AndroidManifest.xml", 0,
-							"android:allowBackup not set — defaults to true for targetSdkVersion < 31; "
-									+ "adb backup can extract the app's entire data directory"));
+					// The default depends on targetSdkVersion: TRUE for API < 31, FALSE for API >= 31
+					// (Android 12 changed the default so adb backup no longer extracts a modern app's data
+					// without an explicit opt-in). The old code unconditionally reported "defaults to true"
+					// and set allowsBackup=true — false-positiving EVERY targetSdk >= 31 app (the common
+					// case today) as backup-extractable. Read <uses-sdk> and only report the default-true
+					// behavior when targetSdk < 31 (or unknown → fall back to minSdk, else the conservative
+					// legacy default). (33rd audit dimension — targetSdk-default FP.)
+					Integer targetSdk = parseSdkVersion(manifest, "android:targetSdkVersion");
+					int effectiveSdk = targetSdk != null ? targetSdk
+							: parseSdkDefaultMin(manifest);
+					if (effectiveSdk < 31) {
+						allowsBackup = true;
+						findings.add(finding("allowBackup_default", "AndroidManifest.xml", 0,
+								"android:allowBackup not set — defaults to true for targetSdkVersion < 31; "
+										+ "adb backup can extract the app's entire data directory"));
+					} else {
+						// targetSdk >= 31: default is false — no backup exposure, just a low-info note.
+						findings.add(finding("allowBackup_default_modern", "AndroidManifest.xml", 0,
+								"android:allowBackup not set; targetSdkVersion >= 31 so it defaults to FALSE "
+										+ "(no adb backup exposure) — no action needed"));
+					}
 				} else if ("true".equals(allowBackupStr)) {
 					allowsBackup = true;
 					findings.add(finding("allowBackup_enabled", "AndroidManifest.xml", 0,
@@ -183,6 +199,39 @@ public class BackupScanCommand extends AbstractCommand {
 		data.put("backupAgentClass", backupAgentClass);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * Parse a {@code <uses-sdk>} SDK version attribute (e.g. {@code android:targetSdkVersion} /
+	 * {@code android:minSdkVersion}) from the manifest. Returns {@code null} if the attribute is absent
+	 * (unparseable values also yield null — callers treat null as "unknown"). Package-private for testing.
+	 */
+	static Integer parseSdkVersion(String manifest, String attrName) {
+		if (manifest == null) {
+			return null;
+		}
+		String val = ManifestUtil.extractFirst(manifest,
+				Pattern.quote(attrName) + "\\s*=\\s*\"([0-9]+)\"");
+		if (val == null) {
+			return null;
+		}
+		try {
+			return Integer.parseInt(val);
+		} catch (NumberFormatException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * Fallback effective SDK when {@code targetSdkVersion} is absent: Android treats an app with no
+	 * {@code targetSdkVersion} as targeting {@code minSdkVersion} for default-value purposes. Returns
+	 * {@code minSdkVersion} if present, else {@code 1} (the most conservative legacy default — pre-31
+	 * behavior) so a manifest with no {@code <uses-sdk>} at all still reports the legacy default-true.
+	 * Package-private for testing.
+	 */
+	static int parseSdkDefaultMin(String manifest) {
+		Integer minSdk = parseSdkVersion(manifest, "android:minSdkVersion");
+		return minSdk != null ? minSdk : 1;
 	}
 
 	private static Map<String, Object> finding(String category, String source, int line, String detail) {

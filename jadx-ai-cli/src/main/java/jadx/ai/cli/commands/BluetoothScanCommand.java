@@ -99,12 +99,7 @@ public class BluetoothScanCommand extends AbstractCommand {
 
 		String manifest = loadManifest(decompiler);
 		if (manifest != null) {
-			for (String perm : new String[] { "BLUETOOTH", "BLUETOOTH_ADMIN", "BLUETOOTH_CONNECT",
-					"BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE" }) {
-				if (manifest.contains(perm)) {
-					bluetoothPermissions.add(perm);
-				}
-			}
+			bluetoothPermissions.addAll(collectBluetoothPermissions(manifest));
 		}
 
 		for (JavaClass cls : decompiler.getClasses()) {
@@ -168,6 +163,35 @@ public class BluetoothScanCommand extends AbstractCommand {
 		f.put("lineNumber", line);
 		f.put("detail", detail);
 		return f;
+	}
+
+	/**
+	 * Collect declared Bluetooth-family permissions from the manifest, matching by EXACT short name
+	 * (suffix after the last dot) rather than bare {@code manifest.contains("BLUETOOTH")}. "BLUETOOTH" is
+	 * a SUBSTRING of "BLUETOOTH_SCAN"/"BLUETOOTH_CONNECT"/"BLUETOOTH_ADVERTISE", so a modern Android 12+ BLE
+	 * app that only declares BLUETOOTH_SCAN/CONNECT was falsely inventoried as also declaring the legacy
+	 * android.permission.BLUETOOTH. {@link jadx.ai.cli.util.ManifestUtil#extractPermissions} returns the
+	 * full declared names (android.permission.X); we match the exact suffix. Package-private for testing.
+	 * (33rd audit dimension — substring permission FP.)
+	 */
+	static java.util.List<String> collectBluetoothPermissions(String manifest) {
+		java.util.List<String> out = new java.util.ArrayList<>();
+		if (manifest == null) {
+			return out;
+		}
+		java.util.List<String> declared = jadx.ai.cli.util.ManifestUtil.extractPermissions(manifest);
+		for (String perm : new String[] { "BLUETOOTH", "BLUETOOTH_ADMIN", "BLUETOOTH_CONNECT",
+				"BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE" }) {
+			for (String declaredPerm : declared) {
+				int dot = declaredPerm.lastIndexOf('.');
+				String shortName = dot >= 0 ? declaredPerm.substring(dot + 1) : declaredPerm;
+				if (shortName.equals(perm)) {
+					out.add(perm);
+					break;
+				}
+			}
+		}
+		return out;
 	}
 
 	private static String loadManifest(JadxDecompiler decompiler) {
