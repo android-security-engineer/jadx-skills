@@ -94,4 +94,16 @@ class FragmentIsValidFragmentGuardTest {
 				"boolean isValidFragment() { return true; }"),
 				"zero-arg overload is not the mitigation override");
 	}
+
+	// ---- EXTRA_SHOW_FRAGMENT String-constant folding (35th audit dimension) ----
+	// PreferenceActivity.EXTRA_SHOW_FRAGMENT is a `static final String`, so jadx folds a reference
+	// to the literal value "android.preference.intent.EXTRA_SHOW_FRAGMENT" — the identifier vanishes.
+	// The literal arm keeps the rule alive when the class references the constant by value.
+
+	@Test
+	void foldedExtraShowFragmentLiteralFires() {
+		assertTrue(FragmentInjectionScanCommand.PREFERENCE_FRAGMENT.matcher(
+				"String f = intent.getStringExtra(\"android.preference.intent.EXTRA_SHOW_FRAGMENT\");").find(),
+				"the folded literal value of EXTRA_SHOW_FRAGMENT must match (identifier does not survive decompilation)");
+	}
 }

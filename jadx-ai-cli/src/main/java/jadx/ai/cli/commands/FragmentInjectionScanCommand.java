@@ -104,8 +104,19 @@ public class FragmentInjectionScanCommand extends AbstractCommand {
 					+ "newInstance\\s*\\(\\s*Class\\.forName|"
 					+ "fragmentClass\\s*=.*forName|"
 					+ "Fragment\\.instantiate\\s*\\(.*className");
-	private static final Pattern PREFERENCE_FRAGMENT = Pattern.compile(
+	/**
+	 * PreferenceActivity fragment-injection surface. {@code EXTRA_SHOW_FRAGMENT} and the sibling
+	 * {@code EXTRA_*} / {@code HEADER_ID} / {@code VALID_FRAGMENT} are {@code static final String}
+	 * constants on {@code PreferenceActivity}, so jadx folds them to their literal values — the
+	 * identifier never appears in decompiled output. The literal arm for the canonical
+	 * {@code "android.preference.intent.EXTRA_SHOW_FRAGMENT"} value (and the short-form fallback)
+	 * keeps the rule alive when the class references the constant by value rather than by the
+	 * {@code PreferenceActivity} class name. {@code PreferenceActivity}/{@code showFragment} class/
+	 * method-name arms (which do not fold) remain the primary anchors. Package-private for testing.
+	 */
+	static final Pattern PREFERENCE_FRAGMENT = Pattern.compile(
 			"EXTRA_SHOW_FRAGMENT|showFragment|"
+					+ "\"android\\.preference\\.intent\\.EXTRA_SHOW_FRAGMENT\"|"
 					+ "PreferenceActivity|HEADER_ID|EXTRA_SHOW_FRAGMENT_ARGUMENTS|"
 					+ "EXTRA_NO_HEADERS|VALID_FRAGMENT");
 	/**
