@@ -349,8 +349,13 @@ public class SslScanCommand extends AbstractCommand {
 				continue;
 			}
 			// Has a validation signal — but if the signal call sits inside a try whose catch swallows
-			// the CertificateException (catch present, no bare throw), the "validation" never rejects.
-			if (CATCH_PRESENT.matcher(body).find() && !BARE_THROW.matcher(body).find()) {
+			// the CertificateException (catch present, the catch block has NO throw), the "validation"
+			// never rejects. The throw check is scoped to the CATCH BLOCK (not the whole body): a body
+			// that has an UNRELATED throw outside the catch — e.g. a null-argument guard
+			// `if (chain == null) throw new IllegalArgumentException();` before the try — must NOT mask a
+			// swallow catch. Only a throw INSIDE the catch block (a re-throw) means rejection propagates.
+			// (42nd audit dim: the old whole-body BARE_THROW check misread swallow+unrelated-throw as safe.)
+			if (CATCH_PRESENT.matcher(body).find() && !CATCH_HAS_THROW.matcher(body).find()) {
 				hits.add(m.start());
 			}
 		}
@@ -359,8 +364,15 @@ public class SslScanCommand extends AbstractCommand {
 
 	/** A {@code catch} clause in the body — signals an exception is being handled (possibly swallowed). */
 	private static final Pattern CATCH_PRESENT = Pattern.compile("\\bcatch\\s*\\(");
-	/** A bare {@code throw} statement — its presence means the body re-rejects (not a swallow). */
-	private static final Pattern BARE_THROW = Pattern.compile("\\bthrow\\b");
+	/**
+	 * A {@code throw} statement INSIDE a catch block — its presence means the catch re-rejects (not a
+	 * swallow). Scoped to the catch block (not the whole body) so an UNRELATED throw outside the catch
+	 * (e.g. a null-argument guard) does not mask a swallow catch. Matches jadx's catch form
+	 * {@code catch (Type e) { ... throw ... }} up to the catch block's closing brace (no nested {@code {}}
+	 * in the simple trust-manager bodies this scans). Package-private for testing (42nd audit dim).
+	 */
+	static final Pattern CATCH_HAS_THROW = Pattern.compile(
+			"\\bcatch\\s*\\([^)]*\\)\\s*\\{[^{}]*\\bthrow\\b");
 
 	/**
 	 * Index of the {@code '}'} matching the {@code '{'} at {@code openIdx}, honoring string, char,
