@@ -56,7 +56,22 @@ public class ApiEndpointExtractCommand extends AbstractCommand {
 	 * scanned to flag these dynamic-URL endpoints. Package-private for testing.
 	 */
 	static final Pattern RETROFIT_URL = Pattern.compile("@Url\\b");
-	private static final Pattern RETROFIT_BASE_URL = Pattern.compile("Retrofit\\.Builder\\(\\).*?baseUrl\\s*\\(\"([^\"]+)\"\\)");
+	/**
+	 * Retrofit base URL. Matches {@code new Retrofit.Builder()....baseUrl("https://...")} and captures
+	 * the literal. {@code DOTALL} is REQUIRED: when the builder chain carries a lambda/anonymous-class
+	 * argument (the common {@code .addInterceptor(chain -> ...)} / {@code .addConverterFactory(...)}
+	 * Retrofit shape), jadx expands the lambda to a multi-line anonymous class and the chain SPANS lines —
+	 * {@code Retrofit.Builder()} lands on one line and {@code .baseUrl("...")} on another (verified via
+	 * real javac&#8594;d8&#8594;jadx: a builder with {@code .addInterceptor(new Object(){...})} decompiles
+	 * with {@code baseUrl} 4 lines below {@code Retrofit.Builder()}). Without DOTALL the {@code .*?}
+	 * between them cannot cross the {@code \n}, so {@code detectedBaseUrl} stays null and the relative-path
+	 * resolver ({@code @GET("users")} &#8594; absolute URL) silently produces no joined URLs. The sibling
+	 * {@link #RETROFIT_HTTP} pattern already uses DOTALL for the same reason. {@code .*?} is non-greedy so
+	 * it binds each {@code Retrofit.Builder()} to the NEXT {@code baseUrl(} on the chain (not a later
+	 * method's). Package-private for testing.
+	 */
+	static final Pattern RETROFIT_BASE_URL = Pattern.compile(
+			"Retrofit\\.Builder\\(\\).*?baseUrl\\s*\\(\"([^\"]+)\"\\)", Pattern.DOTALL);
 
 	/** OkHttp / Volley patterns. */
 	private static final Pattern OKHTTP_URL = Pattern.compile("\\.url\\s*\\(\"([^\"]+)\"\\)");
