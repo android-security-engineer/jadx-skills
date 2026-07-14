@@ -948,6 +948,93 @@ class JadxFormMismatchTest {
 				"a numbered enum constant AES_KEY1(\"...\") must fire");
 	}
 
+	// ---- HardcodedCryptoScanCommand: key-ish field-name coverage (36th dim: TOKEN & friends) ----
+	// The field-indirect arm only fires when the field name is on its token list. The original list
+	// (KEY/SECRET_KEY/AES_KEY/ENCRYPTION_KEY/API_KEY/PRIVATE_KEY + camelCase) missed the EQUALLY key-ish
+	// `MASTER_KEY`/`DEVICE_KEY`/`HMAC_KEY`/`SIGN_KEY`/`SIGNING_KEY`/`CIPHER_KEY`/`CRYPTO_KEY`/`MAC_KEY`
+	// (+ camelCase) — a class holding 8 hardcoded keys under those names reported ZERO (verified:
+	// KeyNameProbe → count=0). Adding them is a SAME-PRECISION extension: the arm never verifies
+	// flow-to-sink (it relies on the field name, and so does the existing list — AES_KEY/SECRET_KEY).
+	// Deliberately NOT added: bare TOKEN/SECRET/AES/ENCRYPTION/SESSION_KEY/authToken/ENCRYPT_TOKEN —
+	// verified FP (algorithm-name string AES="AES/CBC", header-name SESSION_KEY="Set-Cookie", mode tag),
+	// needs cross-METHOD dataflow to resolve cleanly (field→wrapper→sink), out of regex reach.
+
+	@Test
+	void masterDeviceHmacSignCipherCryptoKeyFieldsFire() {
+		// Each is a key-by-naming-convention field flowing to SecretKeySpec via a wrapper. The arm must
+		// fire on the DECLARATION line (jadx does not inline static final String).
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String MASTER_KEY = \"masterkey123456789\";").find(),
+				"MASTER_KEY (key-by-convention) must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String DEVICE_KEY = \"devicekey12345678\";").find(),
+				"DEVICE_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String HMAC_KEY = \"hmackey123456789012\";").find(),
+				"HMAC_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String SIGN_KEY = \"signkey123456789012\";").find(),
+				"SIGN_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String SIGNING_KEY = \"signingkey12345678\";").find(),
+				"SIGNING_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String CIPHER_KEY = \"cipherkey1234567890\";").find(),
+				"CIPHER_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String CRYPTO_KEY = \"cryptokey1234567890\";").find(),
+				"CRYPTO_KEY must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String MAC_KEY = \"mackey1234567890123\";").find(),
+				"MAC_KEY must fire");
+	}
+
+	@Test
+	void camelCaseKeyFieldsFire() {
+		// camelCase variants, in sync with the existing aesKey/secretKey camelCase coverage.
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String masterKey = \"masterkey123456789\";").find(),
+				"masterKey (camelCase) must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String deviceKey = \"devicekey12345678\";").find(),
+				"deviceKey must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String hmacKey = \"hmackey123456789012\";").find(),
+				"hmacKey must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String signingKey = \"signingkey12345678\";").find(),
+				"signingKey must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String cipherKey = \"cipherkey1234567890\";").find(),
+				"cipherKey must fire");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String cryptoKey = \"cryptokey1234567890\";").find(),
+				"cryptoKey must fire");
+	}
+
+	@Test
+	void numberedMasterKeyFieldFires() {
+		// Key-rotation naming on the new tokens: MASTER_KEY1/MASTER_KEY2 must fire (the \d* suffix admits).
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String MASTER_KEY1 = \"masterkey123456789\";").find(),
+				"a numbered MASTER_KEY1 must fire (\\d* suffix)");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    static String HMAC_KEY2 = \"hmackey123456789012\";").find(),
+				"a numbered HMAC_KEY2 must fire");
+	}
+
+	@Test
+	void tokenAndAlgoNameFieldsDoNotFire() {
+		// FP guard: bare TOKEN/SECRET/AES/ENCRYPTION/SESSION_KEY are deliberately NOT on the list — in a
+		// crypto class these are commonly NON-key (CSRF/session TOKEN, algorithm-name AES="AES/CBC/PKCS5",
+		// header-name SESSION_KEY="Set-Cookie"). Adding them would FP non-key fields.
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String TOKEN = \"Bearer abc123\";").find(),
+				"bare TOKEN must NOT fire — commonly a non-key (CSRF/session/auth) token");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String AES = \"AES/CBC/PKCS5Padding\";").find(),
+				"bare AES must NOT fire — commonly a transformation string, not a key");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String ENCRYPTION = \"AES\";").find(),
+				"bare ENCRYPTION must NOT fire — commonly an algorithm-name constant");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String SESSION_KEY = \"Set-Cookie\";").find(),
+				"SESSION_KEY must NOT fire — commonly a session token / header name, not a crypto key");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String authToken = \"authtoken9999999\";").find(),
+				"authToken must NOT fire — commonly an auth/session token");
+		assertFalse(HARDCODED_SYMMETRIC_KEY.matcher("    static String ENCRYPT_TOKEN = \"encrypt_mode_tag\";").find(),
+				"ENCRYPT_TOKEN must NOT fire — commonly an operation-mode tag, not a key");
+	}
+
+	@Test
+	void newKeyTokensInEnumConstructorArmFire() {
+		// The enum-constructor arm got the same token list — MASTER_KEY("literal") enum constant must fire.
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    MASTER_KEY(\"masterEnumKey12345678\");").find(),
+				"a MASTER_KEY enum constant must fire (enum arm in sync with field arm)");
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher("    HMAC_KEY(\"hmacEnumKey123456789\");").find(),
+				"an HMAC_KEY enum constant must fire");
+	}
+
 	// ---- SourceQualityReportCommand.CATCH_ALL: jadx renames catch variables (22nd dim) ----
 	// jadx renumbers catch variables in a two-catch method: `catch (Exception e)` stays, but the SECOND
 	// `catch (Throwable t)` becomes `catch (Throwable th)`. The old exact-string check

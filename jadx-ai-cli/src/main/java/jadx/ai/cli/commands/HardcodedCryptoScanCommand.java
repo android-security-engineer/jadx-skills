@@ -158,7 +158,26 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						// `\d*` does NOT re-open the substring FP: `KEYWORDS` has `w` after `KEY` (not a digit),
 						// so it still does not match. The CRYPTO_MARKER class gate further scopes this. Verified
 						// via javac→d8→jadx (HcMultiKeyProbe2: AES_KEY1/AES_KEY2 both now fire).
-						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\d*\\s*=\\s*\"[^\"]{8,}\"|"
+						//
+						// Field-name coverage (36th audit dim): the list is the set of field names that, by
+						// naming CONVENTION, denote a symmetric/crypto key. jadx does NOT inline a `static final
+						// String` field, so a key stored in `static String MASTER_KEY = "..."` (and flowing to a
+						// wrapper `enc(MASTER_KEY)`→`SecretKeySpec`) survives as a field declaration — but the arm
+						// only fires if the field name is on this list. The original list (KEY/SECRET_KEY/
+						// AES_KEY/ENCRYPTION_KEY/API_KEY/PRIVATE_KEY + camelCase) missed the equally key-ish
+						// `MASTER_KEY`/`DEVICE_KEY`/`HMAC_KEY`/`SIGN_KEY`/`SIGNING_KEY`/`CIPHER_KEY`/`CRYPTO_KEY`/
+						// `MAC_KEY` (+ camelCase), so a class holding 8 hardcoded keys under those names reported
+						// ZERO (verified: KeyNameProbe → count=0). Adding them is a SAME-PRECISION extension:
+						// these names carry the same "this is a key" convention as `AES_KEY`/`PRIVATE_KEY`, which
+						// the arm already accepts (the arm does NOT verify flow-to-sink — it relies on the field
+						// name, and so does the existing list). Deliberately NOT added: bare `TOKEN`/`SECRET`/
+						// `AES`/`ENCRYPTION`/`SESSION_KEY`/`authToken`/`ENCRYPT_TOKEN` — verified FP: in a crypto
+						// class these are commonly NON-key (CSRF/session/pagination TOKEN, algorithm-name string
+						// `AES="AES/CBC/PKCS5Padding"`, header-name `SESSION_KEY="Set-Cookie"`, mode tag), so
+						// adding them would false-positive non-key fields. TokenProbe's `TOKEN` flowing to
+						// SecretKeySpec is a real FN but needs cross-METHOD dataflow (field→wrapper→sink) to
+						// resolve cleanly — out of reach of a per-line regex, so left as a known limitation.
+						+ "(?:static\\s+)?(?:final\\s+)?String\\s+(?:KEY|SECRET_KEY|AES_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|MASTER_KEY|DEVICE_KEY|HMAC_KEY|SIGN_KEY|SIGNING_KEY|CIPHER_KEY|CRYPTO_KEY|MAC_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey|masterKey|deviceKey|hmacKey|signKey|signingKey|cipherKey|cryptoKey|macKey)\\d*\\s*=\\s*\"[^\"]{8,}\"|"
 						// Enum-constructor form (27th audit dim): a hardcoded key stored as an enum constant's
 						// constructor argument `AES_KEY("MyEnumSecretKey12345678")`. The literal is in the enum
 						// constant declaration (NOT a field `String KEY = "..."`, NOT a `SecretKeySpec("...")`
@@ -169,7 +188,7 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 						// be a composite key-ish token (not bare `KEY` — `KEY("primary")` is a DB key name, not a
 						// crypto key) to avoid FP, and the CRYPTO_MARKER class gate scopes this to crypto classes.
 						// Verified via javac→d8→jadx (CryptoEnum probe).
-						+ "(?:AES_KEY|SECRET_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey)\\d*\\s*\\(\\s*\"[^\"]{8,}\"\\s*\\)");
+						+ "(?:AES_KEY|SECRET_KEY|ENCRYPTION_KEY|API_KEY|PRIVATE_KEY|MASTER_KEY|DEVICE_KEY|HMAC_KEY|SIGN_KEY|SIGNING_KEY|CIPHER_KEY|CRYPTO_KEY|MAC_KEY|aesKey|secretKey|encryptionKey|apiKey|privateKey|masterKey|deviceKey|hmacKey|signKey|signingKey|cipherKey|cryptoKey|macKey)\\d*\\s*\\(\\s*\"[^\"]{8,}\"\\s*\\)");
 	/**
 	 * Hardcoded key material as a byte-array literal or base64 string. Covers the {@code new byte[]{0x..}}
 	 * hex-literal form, the jadx-specific {@code new byte[]{(byte)0x12, (byte)0x34}} cast form (jadx casts
