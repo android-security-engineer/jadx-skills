@@ -87,6 +87,27 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 					+ "(?i)getIntExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|admin|root|auth|role|permission|level|auth_level|access_level|privilege)\"|"
 					+ "(?i)getStringExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|role|permission|auth_level|access_level|privilege|admin|auth)\"|"
 					+ "(?i)getBundleExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|role|permission|auth_level|access_level|admin|auth|privilege)\"");
+	/**
+	 * Captures the argument passed to an Intent-extra getter when it is NOT an inline literal — i.e. a
+	 * field/local reference like {@code getBooleanExtra(KEY_IS_ADMIN, false)}. jadx does NOT inline a
+	 * {@code static final String KEY_IS_ADMIN = "isAdmin"} constant into the getter call site (verified
+	 * vs real javac&#8594;d8&#8594;jadx: {@code getBooleanExtra(KEY_IS_ADMIN, false)} keeps the field ref on the
+	 * call line, {@code "isAdmin"} stays on the field line), so the per-line {@link #INTENT_AUTH} arms
+	 * (which need the sensitive keyword inside the quoted literal on the getter line) missed this form
+	 * entirely — a silent HIGH FN (a privilege-escalation extra whose key is externalized to a constant).
+	 * Package-private for testing (41st audit dimension). Used by the field-indirect fallback in
+	 * {@code execute}, which checks whether the captured name is assigned a sensitive keyword literal.
+	 */
+	static final Pattern INTENT_EXTRA_ARG = Pattern.compile(
+			"(?i)(?:getBooleanExtra|getIntExtra|getStringExtra|getBundleExtra)\\s*\\(\\s*([A-Za-z_]\\w*)");
+	/** The sensitive extra-name keywords an Intent-extra key may hold to be an auth decision — the union
+	 * of the four {@link #INTENT_AUTH} getter-arm allowlists. Case-insensitive. Used by the field-indirect
+	 * fallback to check whether the captured getter argument is assigned one of these as a literal. */
+	static final java.util.Set<String> AUTH_EXTRA_KEYWORDS = java.util.Collections.unmodifiableSet(
+			new java.util.HashSet<>(java.util.Arrays.asList(
+					"isadmin", "is_admin", "isroot", "is_root", "isauthenticated", "is_authenticated",
+					"isloggedin", "is_logged_in", "admin", "root", "auth", "login", "role", "permission",
+					"privilege", "access", "level", "auth_level", "access_level")));
 	private static final Pattern SHARED_PREFS_AUTH = Pattern.compile(
 			"SharedPreferences.*(?:isLoggedIn|is_logged_in|isAuthenticated|is_authenticated|login|auth|session)|"
 					+ "getBoolean.*(?:isLoggedIn|is_logged_in|isAuthenticated|is_authenticated|loggedIn|authenticated)|"
@@ -229,6 +250,37 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 						if ("intent_auth_decision".equals(r.kind) || "bundle_role_check".equals(r.kind)) {
 							hasAuthDecisionFromIntent = true;
 						}
+						break;
+					}
+				}
+			}
+
+			// Field-indirect intent_auth_decision (41st audit dim): jadx does NOT inline a
+			// `static final String KEY_IS_ADMIN = "isAdmin"` constant into the getXxxExtra(...) call site
+			// (verified vs real javac&#8594;d8&#8594;jadx: getBooleanExtra(KEY_IS_ADMIN, false) keeps the field ref on
+			// the call line, "isAdmin" stays on the field line), so the per-line INTENT_AUTH arms (which need
+			// the sensitive keyword inside the quoted literal on the getter line) missed this form — a silent
+			// HIGH FN (a privilege-escalation extra whose key is externalized to a constant, a production-code
+			// norm). Recovered by capturing the getter argument and checking whether that SAME name is
+			// assigned a sensitive keyword literal. The name-binding preserves the FP guard (the literal must
+			// be the very key passed to the getter), so a log line or a non-auth extra does not fire.
+			if (findings.size() < limit
+					&& !reportedKinds.contains("intent_auth_decision")) {
+				java.util.regex.Matcher em = INTENT_EXTRA_ARG.matcher(code);
+				while (em.find() && findings.size() < limit) {
+					String argName = em.group(1);
+					java.util.regex.Pattern argKeyLiteral = java.util.regex.Pattern.compile(
+							"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"([^\"]+)\"");
+					java.util.regex.Matcher km = argKeyLiteral.matcher(code);
+					if (km.find() && AUTH_EXTRA_KEYWORDS.contains(km.group(1).toLowerCase())) {
+						findings.add(finding("intent_auth_decision", "high", fullName, 0,
+								"Intent extra used for auth/role decision (field-indirect form — the extra "
+										+ "key passed to getXxxExtra() is a constant holding \"" + km.group(1)
+										+ "\") — attacker controls Intent extras; never trust Intent data for "
+										+ "authorization; verify against server-side state or signed data"));
+						reportedKinds.add("intent_auth_decision");
+						highSeverityCount++;
+						hasAuthDecisionFromIntent = true;
 						break;
 					}
 				}

@@ -47,6 +47,26 @@ public class CryptoScanCommand extends AbstractCommand {
 	private static final Pattern CIPHER_GET = Pattern.compile("Cipher\\.getInstance\\(\\s*\"([^\"]+)\"");
 	private static final Pattern DIGEST_GET = Pattern.compile("MessageDigest\\.getInstance\\(\\s*\"([^\"]+)\"");
 	private static final Pattern MAC_GET = Pattern.compile("Mac\\.getInstance\\(\\s*\"([^\"]+)\"");
+	/**
+	 * Captures the argument passed to {@code Cipher.getInstance(...)} when it is NOT an inline literal —
+	 * i.e. a field/local reference like {@code Cipher.getInstance(CIPHER_ALGO)}. jadx does NOT inline a
+	 * {@code static final String CIPHER_ALGO = "AES/ECB/PKCS5Padding"} constant into the getInstance call
+	 * site (verified vs real javac&#8594;d8&#8594;jadx: {@code Cipher.getInstance(CIPHER_ALGO)} keeps the field ref on
+	 * the call line, {@code "AES/ECB/PKCS5Padding"} stays on the field line), so the per-line {@link #CIPHER_GET}
+	 * arm (which needs the transformation literal on the getInstance line) missed this form — a silent HIGH
+	 * FN (e.g. ECB mode via an externalized constant). Package-private for testing (41st audit dimension).
+	 * Used by the field-indirect fallback in {@code scanText}, which resolves the captured name to its
+	 * field-assignment literal and feeds it to {@link #classifyCipher}.
+	 */
+	static final Pattern CIPHER_INSTANCE_ARG = Pattern.compile("Cipher\\.getInstance\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
+	/**
+	 * Captures the argument passed to {@code Mac.getInstance(...)} when it is NOT an inline literal — the
+	 * MAC twin of {@link #CIPHER_INSTANCE_ARG}. jadx keeps a {@code static final String HMAC_ALGO = "HmacMD5"}
+	 * as a field reference at the {@code Mac.getInstance(HMAC_ALGO)} call site (verified), so the per-line
+	 * {@link #MAC_GET} arm missed it — a silent FN (HmacMD5/HmacSHA1 via an externalized constant).
+	 * Package-private for testing (41st audit dimension).
+	 */
+	static final Pattern MAC_INSTANCE_ARG = Pattern.compile("Mac\\.getInstance\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
 	// `(?:[\w.]*\.)?` lets the short class name carry an optional fully-qualified prefix, so the rule
 	// still fires when jadx emits `new javax.crypto.spec.SecretKeySpec(` (imports-off, or a type jadx
 	// could not import). Verified against real imports-on AND imports-off jadx output.
@@ -167,6 +187,47 @@ public class CryptoScanCommand extends AbstractCommand {
 						"SecureRandom seeded with a hardcoded literal — this makes the CSPRNG output fully "
 								+ "predictable. Never call setSeed() with a constant; let the OS seed it, or "
 								+ "use setSeed(SecureRandom.getInstanceStrong().generateSeed(n))"));
+			}
+		}
+
+		// Field-indirect Cipher/Mac getInstance (41st audit dim): jadx does NOT inline a
+		// `static final String CIPHER_ALGO = "AES/ECB/PKCS5Padding"` (or HMAC_ALGO = "HmacMD5") constant
+		// into the getInstance(...) call site (verified vs real javac&#8594;d8&#8594;jadx: getInstance(CIPHER_ALGO)
+		// keeps the field ref on the call line, the transformation literal stays on the field line), so the
+		// per-line CIPHER_GET/MAC_GET arms (which need the literal on the getInstance line) missed this form
+		// — a silent HIGH FN (ECB mode / HmacMD5 via an externalized constant). Recovered by capturing the
+		// getInstance argument name, resolving it to its field-assignment literal, and feeding that literal
+		// to the same classifyCipher / MAC logic. The name-binding means a class whose getInstance arg is a
+		// safe algo but which has an UNRELATED weak-algo literal does NOT fire — the literal must be the very
+		// value passed to getInstance. lineNumber 0 (class-scope).
+		if (findings.size() < limit) {
+			Matcher cim = CIPHER_INSTANCE_ARG.matcher(code);
+			while (cim.find() && findings.size() < limit) {
+				String argName = cim.group(1);
+				Pattern argLiteral = Pattern.compile(
+						"\\b" + Pattern.quote(argName) + "\\s*=\\s*\"([^\"]+)\"");
+				Matcher lm = argLiteral.matcher(code);
+				if (lm.find()) {
+					classifyCipher(lm.group(1), cls, 0, findings);
+					break; // ONE/class for the field-indirect cipher arm
+				}
+			}
+		}
+		if (findings.size() < limit) {
+			Matcher mim = MAC_INSTANCE_ARG.matcher(code);
+			while (mim.find() && findings.size() < limit) {
+				String argName = mim.group(1);
+				Pattern argLiteral = Pattern.compile(
+						"\\b" + Pattern.quote(argName) + "\\s*=\\s*\"([^\"]+)\"");
+				Matcher lm = argLiteral.matcher(code);
+				if (lm.find()) {
+					String algo = lm.group(1);
+					boolean weak = algo.toUpperCase(Locale.ROOT).contains("MD5")
+							|| algo.toUpperCase(Locale.ROOT).contains("SHA1");
+					findings.add(finding(cls, 0, "mac", weak ? "medium" : "info",
+							algo, "MAC algorithm (field-indirect form — constant passed to Mac.getInstance()): " + algo));
+					break; // ONE/class for the field-indirect mac arm
+				}
 			}
 		}
 	}
