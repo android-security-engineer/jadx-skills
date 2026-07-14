@@ -163,8 +163,34 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 			"sslSocketFactory|hostnameVerifier|connectionSpecs|certificatePinner");
 	private static final Pattern RETROFIT_HTTP = Pattern.compile(
 			"Retrofit\\.Builder|new\\s+Retrofit\\.Builder|retrofit2\\.Retrofit");
+	/**
+	 * A Retrofit builder {@code baseUrl("http://...")} with an INLINE cleartext literal — the per-line
+	 * {@code insecure_retrofit} signal. Package-private for testing.
+	 *
+	 * <p>Field-indirect arm (40th audit dim): jadx does NOT inline a {@code static final String BASE_URL}
+	 * constant into the {@code baseUrl(...)} call site (it keeps the field reference
+	 * {@code baseUrl(BASE_URL)} on the builder line and the {@code "http://..."} literal on the field
+	 * declaration line — verified vs real javac&#8594;d8&#8594;jadx:
+	 * {@code new Retrofit.Builder().baseUrl(BASE_URL).build()} stays one line with NO {@code "http://}
+	 * literal on it). So this per-line pattern misses the field-reference form entirely — a silent
+	 * HIGH FN (Retrofit base URL over cleartext). Recovered by {@link #BASEURL_ARG} (captures the
+	 * {@code baseUrl(...)} argument name) paired with a check that the SAME name is assigned an
+	 * {@code "http://} literal — see the class-scope fallback in {@code execute}. The name-binding means
+	 * a Retrofit class whose base URL is https:// but which has an UNRELATED {@code "http://} literal
+	 * does NOT fire {@code insecure_retrofit}.
+	 */
 	private static final Pattern RETROFIT_BASE_HTTP = Pattern.compile(
 			"baseUrl\\s*\\(\\s*\"http://");
+	/**
+	 * Captures the argument passed to a Retrofit {@code baseUrl(...)} call when it is NOT an inline
+	 * literal — i.e. a field/local reference like {@code baseUrl(BASE_URL)}. jadx keeps the field
+	 * reference at the call site (it does not inline {@code static final String} constants — verified),
+	 * so this captures the referenced name; the field-indirect {@code insecure_retrofit} fallback then
+	 * checks whether that SAME name is assigned an {@code "http://} literal in the class. The captured
+	 * name is a Java identifier (covers SCREAMING_SNAKE fields and camelCase locals). Package-private
+	 * for testing (40th audit dimension).
+	 */
+	static final Pattern BASEURL_ARG = Pattern.compile("baseUrl\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
 	private static final Pattern TRUST_ALL = Pattern.compile(
 			"TrustAllManager|TrustAllTrustManager|checkServerTrusted\\s*\\(\\s*[^)]*\\)\\s*\\{\\s*\\}|"
 					+ "checkServerTrusted\\s*\\(\\s*[^)]*\\)\\s*\\{\\s*//\\s*trust\\s+all");
@@ -311,6 +337,7 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 			// (insecure_retrofit/insecure_okhttp_cleartext) are typically single-line and unaffected.
 			// (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
+			boolean classReportedRetrofit = false;
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
@@ -327,6 +354,38 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 						if ("cleartext_http".equals(r.kind)) {
 							cleartextFlag[0] = true;
 						}
+						if ("insecure_retrofit".equals(r.kind)) {
+							classReportedRetrofit = true;
+						}
+					}
+				}
+			}
+
+			// Field-indirect insecure_retrofit (40th audit dim): jadx keeps a `static final String BASE_URL`
+			// as a field reference at the `baseUrl(...)` call site (NOT inlined — verified vs real
+			// javac&#8594;d8&#8594;jadx: `new Retrofit.Builder().baseUrl(BASE_URL).build()` stays one line with NO
+			// "http:// literal on it), so the per-line RETROFIT_BASE_HTTP arm (which needs the "http://
+			// literal on the baseUrl line) misses the field-reference form — a silent HIGH FN. Recovered by
+			// capturing the argument passed to baseUrl(...) and checking whether that SAME name is assigned
+			// a "http:// literal in the class. Tying the two together (mirrors TrustBoundary ACTION_LOCAL)
+			// means a Retrofit class whose base URL is https:// but which has an UNRELATED "http:// literal
+			// (e.g. a docs URL) does NOT fire insecure_retrofit — the binding requires the http:// literal to
+			// be the very value passed to baseUrl. ONE/class. lineNumber 0 (class-scope).
+			if (!classReportedRetrofit
+					&& classHasRetrofit
+					&& findings.size() < limit) {
+				java.util.regex.Matcher bm = BASEURL_ARG.matcher(code);
+				while (bm.find()) {
+					String argName = bm.group(1);
+					java.util.regex.Pattern argHttpLiteral = java.util.regex.Pattern.compile(
+							"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"http://");
+					if (argHttpLiteral.matcher(code).find()) {
+						findings.add(finding("insecure_retrofit", "high", fullName, 0,
+								"Retrofit base URL uses http:// (field-indirect form — the constant passed to "
+										+ "baseUrl() is an http:// literal) — all API calls go over cleartext; "
+										+ "change to https:// to encrypt traffic"));
+						highSeverityCount++;
+						break;
 					}
 				}
 			}

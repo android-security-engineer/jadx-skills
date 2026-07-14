@@ -115,6 +115,20 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 					+ "SecretKeyFactory\\.getInstance\\s*\\(\\s*\"PBKDF2WithHmacSHA1\"|"
 					+ "\"PBKDF2WithHmacSHA1\"");
 	/**
+	 * Captures the argument passed to {@code MessageDigest.getInstance(...)} when it is NOT an inline
+	 * algorithm literal — i.e. a field/local reference like {@code MessageDigest.getInstance(ALGO)}.
+	 * jadx does NOT inline a {@code static final String ALGO = "MD5"} constant into the
+	 * {@code getInstance(...)} call site (verified vs real javac&#8594;d8&#8594;jadx:
+	 * {@code MessageDigest.getInstance(ALGO)} keeps the field reference on the call line, and the
+	 * {@code "MD5"} literal stays on the field declaration line), so the per-line {@link #MD5_SECURITY}/
+	 * {@link #SHA1_SECURITY} arms (which need the algorithm literal on the getInstance line) missed this
+	 * form entirely — a silent HIGH FN (MD5/SHA-1 used for security via a constant). Package-private for
+	 * testing (40th audit dimension). The captured name is a Java identifier (covers SCREAMING_SNAKE
+	 * fields and camelCase locals). Used by the field-indirect fallback in {@code execute}.
+	 */
+	static final Pattern MSGDIGEST_INSTANCE_ARG = Pattern.compile(
+			"MessageDigest\\.getInstance\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
+	/**
 	 * Weak key sizes — below recommended minimums. Covers the legacy {@code keySize=} assignment AND
 	 * the API 23+ AndroidKeyStore standard {@code KeyGenParameterSpec.Builder.setKeySize(int)} setter:
 	 * modern Android crypto code sets the key size via {@code spec.setKeySize(64)}, which the bare
@@ -258,6 +272,49 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 							hasWeakHash = true;
 						}
 						break;
+					}
+				}
+
+				// Field-indirect MD5/SHA-1 (40th audit dim): jadx does NOT inline a
+				// `static final String ALGO = "MD5"` constant into the MessageDigest.getInstance(...) call
+				// site (verified vs real javac&#8594;d8&#8594;jadx: getInstance(ALGO) keeps the field reference on
+				// the call line, "MD5" stays on the field declaration line), so the per-line MD5_SECURITY/
+				// SHA1_SECURITY arms (which need the algorithm literal on the getInstance line) missed this
+				// form — a silent HIGH FN. Recovered by capturing the getInstance(...) argument and checking
+				// whether that SAME name is assigned a weak-algorithm literal ("MD5"/"SHA-1"/"SHA1") in the
+				// class. The name-binding means a class with an UNRELATED "MD5" string (e.g. a log message
+				// "MD5 verify failed") does NOT fire — the binding requires the literal to be the very value
+				// passed to getInstance. ONE/class per kind. lineNumber 0 (class-scope).
+				if (findings.size() < limit) {
+					java.util.regex.Matcher im = MSGDIGEST_INSTANCE_ARG.matcher(code);
+					while (im.find() && findings.size() < limit) {
+						String argName = im.group(1);
+						java.util.regex.Pattern argAlgoLiteral = java.util.regex.Pattern.compile(
+								"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"(?:MD5|SHA-1|SHA1)\"");
+						if (argAlgoLiteral.matcher(code).find()) {
+							// Determine which kind: MD5 → md5_for_security (high); SHA-1/SHA1 → sha1_for_security (medium).
+							java.util.regex.Pattern md5Field = java.util.regex.Pattern.compile(
+									"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"MD5\"");
+							boolean isMd5 = md5Field.matcher(code).find();
+							String kind = isMd5 ? "md5_for_security" : "sha1_for_security";
+							if (!reportedKinds.contains(kind)) {
+								String severity = isMd5 ? "high" : "medium";
+								findings.add(finding(kind, severity, fullName, 0,
+										isMd5
+												? "MD5 used for security (field-indirect form — the constant "
+														+ "passed to MessageDigest.getInstance() is an \"MD5\" "
+														+ "literal) — MD5 is cryptographically broken; use SHA-256+"
+												: "SHA-1 used for security (field-indirect form — the constant "
+														+ "passed to MessageDigest.getInstance() is a \"SHA-1\"/\"SHA1\" "
+														+ "literal) — SHA-1 is deprecated for security; use SHA-256+"));
+								reportedKinds.add(kind);
+								if ("high".equals(severity)) {
+									highSeverityCount++;
+								}
+								hasWeakHash = true;
+							}
+							break;
+						}
 					}
 				}
 			}
