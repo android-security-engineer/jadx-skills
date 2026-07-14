@@ -82,11 +82,21 @@ public class BroadcastScanCommand extends AbstractCommand {
 	 * {@code api_key}/{@code accessToken}/{@code refreshToken}/{@code authToken}/{@code sessionToken}).
 	 * Verified against real javac&#8594;d8&#8594;jadx: {@code putExtra("pref_key", v)} no longer fires;
 	 * {@code putExtra("password", pwd)} still does. Package-private for testing.
+	 *
+	 * <p>Case-insensitive (39th audit dim): the extra-NAME literal is a DEVELOPER-named string, so its
+	 * case is unpredictable — {@code putExtra("Password", ...)} / {@code "API_KEY"} / {@code "RefreshToken"}
+	 * are just as much credential broadcasts as the lowercase forms, but a case-sensitive match missed
+	 * them all (verified: BroadcastCaseProbe2 with only mixed-case keys reported NO
+	 * {@code broadcast_sensitive_data} — a silent HIGH FN on a credential leak). {@code (?i)} admits any
+	 * case variant of the credential token; the FP guard is the credential-NAME allowlist (password/
+	 * apiKey/...), NOT case, so loosening case does not re-open the {@code pref_key}/{@code authorize}
+	 * FP. {@code (?i)} also makes {@code putExtra}/{@code sendBroadcast} case-insensitive, but those are
+	 * API method names jadx always emits lowercase — no FP.
 	 */
 	static final Pattern BROADCAST_SENSITIVE = Pattern.compile(
-			"putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\".*sendBroadcast|"
-					+ "sendBroadcast.*putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\"|"
-					+ "sendBroadcast.*\\b\\w*(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken)\\w*\\b");
+			"(?i)putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\".*sendBroadcast|"
+					+ "(?i)sendBroadcast.*putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\"|"
+					+ "(?i)sendBroadcast.*\\b\\w*(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken)\\w*\\b");
 	/**
 	 * Cross-line form of {@link #BROADCAST_SENSITIVE}. jadx splits the canonical build-then-send
 	 * idiom across three statements on different physical lines:
@@ -104,7 +114,7 @@ public class BroadcastScanCommand extends AbstractCommand {
 	 * Package-private for testing.
 	 */
 	static final Pattern BROADCAST_SENSITIVE_SPLIT = Pattern.compile(
-			"putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\"[\\s\\S]*?sendBroadcast\\s*\\(",
+			"(?i)putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\"[\\s\\S]*?sendBroadcast\\s*\\(",
 			Pattern.DOTALL);
 	private static final Pattern DYNAMIC_RECEIVER = Pattern.compile(
 			"registerReceiver\\s*\\(|registerReceiver\\s*\\(\\s*this|"

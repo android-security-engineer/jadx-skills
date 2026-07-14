@@ -60,8 +60,8 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 	/** Gate: only scan classes with intent/auth markers. */
 	private static final Pattern TRUST_MARKER = Pattern.compile(
 			"getIntent|getStringExtra|getBooleanExtra|getIntExtra|getBundleExtra|"
-					+ "SharedPreferences|getSharedPreferences|isLoggedIn|isAuthenticated|"
-					+ "isAdmin|isRoot|hasPermission|ACTION_|getAction");
+					+ "SharedPreferences|getSharedPreferences|isLoggedIn|is_logged_in|isAuthenticated|is_authenticated|"
+					+ "isAdmin|is_admin|isRoot|is_root|hasPermission|ACTION_|getAction");
 
 	/**
 	 * An Intent extra used as an auth/privilege decision — e.g. {@code getIntent().getBooleanExtra("isAdmin", false)}
@@ -71,20 +71,30 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 	 * was flagged {@code intent_auth_decision} <b>high</b>. Now the sensitive keyword must appear inside
 	 * the extra-NAME string literal of a {@code getXxxExtra("...")} call (the actual attacker-controlled
 	 * channel), not as an arbitrary same-line substring. Package-private for testing.
+	 *
+	 * <p>Case-insensitive (39th audit dim): the extra-NAME literal is a DEVELOPER-named string, so its
+	 * case is unpredictable — {@code getBooleanExtra("IsAdmin", false)} / {@code "IS_ROOT"} /
+	 * {@code "AUTH_LEVEL"} are just as much attacker-controlled auth decisions as the camelCase forms,
+	 * but a case-sensitive match missed them all (verified: TrustBoundaryCaseProbe with only mixed-case
+	 * keys reported ZERO — a silent HIGH FN on a privilege-escalation sink). {@code (?i)} admits any case
+	 * variant; the match is anchored to the FULL quoted literal {@code "…keyword…"}, so {@code (?i)}
+	 * matches case variants of the EXACT keyword, not substrings ({@code "isAdministrator"} ≠
+	 * {@code "isAdmin"} — no FP). {@code (?i)} also makes the getter method names case-insensitive, but
+	 * those are API names jadx always emits lowercase — no FP.
 	 */
 	static final Pattern INTENT_AUTH = Pattern.compile(
-			"getBooleanExtra\\s*\\(\\s*\"(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|admin|root|auth|login|role|permission|privilege|access|auth_level|access_level)\"|"
-					+ "getIntExtra\\s*\\(\\s*\"(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|admin|root|auth|role|permission|level|auth_level|access_level|privilege)\"|"
-					+ "getStringExtra\\s*\\(\\s*\"(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|role|permission|auth_level|access_level|privilege|admin|auth)\"|"
-					+ "getBundleExtra\\s*\\(\\s*\"(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|role|permission|auth_level|access_level|admin|auth|privilege)\"");
+			"(?i)getBooleanExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|admin|root|auth|login|role|permission|privilege|access|auth_level|access_level)\"|"
+					+ "(?i)getIntExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|admin|root|auth|role|permission|level|auth_level|access_level|privilege)\"|"
+					+ "(?i)getStringExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|role|permission|auth_level|access_level|privilege|admin|auth)\"|"
+					+ "(?i)getBundleExtra\\s*\\(\\s*\"(?:isAdmin|is_admin|isRoot|is_root|isAuthenticated|is_authenticated|isLoggedIn|is_logged_in|role|permission|auth_level|access_level|admin|auth|privilege)\"");
 	private static final Pattern SHARED_PREFS_AUTH = Pattern.compile(
-			"SharedPreferences.*(?:isLoggedIn|isAuthenticated|login|auth|session)|"
-					+ "getBoolean.*(?:isLoggedIn|isAuthenticated|loggedIn|authenticated)|"
+			"SharedPreferences.*(?:isLoggedIn|is_logged_in|isAuthenticated|is_authenticated|login|auth|session)|"
+					+ "getBoolean.*(?:isLoggedIn|is_logged_in|isAuthenticated|is_authenticated|loggedIn|authenticated)|"
 					+ "getString.*(?:auth_token|session_token|login_state)|"
 					+ "getSharedPreferences.*(?:auth|login|session|credential)");
 	private static final Pattern BUNDLE_ROLE = Pattern.compile(
 			"getBundleExtra.*(?:role|permission|auth|admin)|"
-					+ "Bundle.*(?:isAdmin|isRoot|role|permission|auth_level)|"
+					+ "Bundle.*(?:isAdmin|is_admin|isRoot|is_root|role|permission|auth_level)|"
 					+ "bundle\\.getBoolean.*(?:admin|root|auth|role)|"
 					+ "bundle\\.getString.*(?:role|permission|auth_level)");
 	/**

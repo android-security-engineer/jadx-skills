@@ -150,15 +150,25 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 	 * ({@code String role = uri.getQueryParameter("role");} then {@code if (role.equals("admin")) { grantAdmin(); }},
 	 * or {@code String t = uri.getQueryParameter("t"); verify(t);} where the keyword lives on the decision line,
 	 * not the extraction line). Package-private for testing.
+	 *
+	 * <p>Case-insensitive (39th audit dim): the privilege-LITERAL arm ({@code "admin".equals(role)}) and the
+	 * variable-name arm ({@code role.equals(...)}) match DEVELOPER-named strings/variables whose case is
+	 * unpredictable — {@code "Admin".equals(role)} / {@code "ROOT".equals(role)} /
+	 * {@code "Authenticated".equalsIgnoreCase(role)} are just as much deeplink auth decisions, but a
+	 * case-sensitive match missed them (verified: DeeplinkCaseProbe). {@code (?i)} admits any case variant
+	 * of the privilege literal / keyword; the literal arm is anchored to the FULL quoted string
+	 * ({@code "Admin"} ≠ {@code "administrator"} — no substring FP), and the method/variable-name arms
+	 * widen only case (API method names jadx emits lowercase, so no FP). The {@code equals}/
+	 * {@code equalsIgnoreCase} call names are API names jadx preserves — {@code (?i)} is harmless there.
 	 */
 	static final Pattern AUTH_DECISION_SINK = Pattern.compile(
-			"(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|hasPermission|grantAdmin|elevate|setRole|"
+			"(?i)(?:isAdmin|isRoot|isAuthenticated|isLoggedIn|hasPermission|grantAdmin|elevate|setRole|"
 					+ "verifyToken|validateToken|checkPermission|setPrivilege|setAccessLevel|"
 					+ "switchUser|becomeAdmin|grantPermission|authorize)"
 					+ "\\s*\\(|"
-					+ "(?:role|auth|token|session|privilege|accessLevel|permission)"
+					+ "(?i)(?:role|auth|token|session|privilege|accessLevel|permission)"
 					+ "\\s*\\.\\s*(?:equals|equalsIgnoreCase|compareTo|contains)\\s*\\(|"
-					+ "\"(?:admin|root|superuser|authenticated|granted|allowed)\"\\s*\\.\\s*(?:equals|equalsIgnoreCase)");
+					+ "(?i)\"(?:admin|root|superuser|authenticated|granted|allowed)\"\\s*\\.\\s*(?:equals|equalsIgnoreCase)");
 
 	private static final Pattern HANDLER = Pattern.compile(
 			"getIntent\\s*\\(\\s*\\)\\.getData|getData\\s*\\(\\)|"
