@@ -418,7 +418,6 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 			// read buffer `in.read(buf)` which has zero literal stores). ONE/class. (21st audit dimension.)
 			if (findings.size() < limit
 					&& !reportedKinds.contains("hardcoded_key_bytes")
-					&& !reportedKinds.contains("hardcoded_symmetric_key")
 					&& CRYPTO_KEY_SINK.matcher(code).find()
 					&& SIZED_KEY_ARRAY_DECL.matcher(code).find()) {
 				int storeCount = 0;
@@ -440,6 +439,19 @@ public class HardcodedCryptoScanCommand extends AbstractCommand {
 					hasHardcodedKey = true;
 				}
 			}
+			// Cross-kind gate note (38th audit dim): this block previously ALSO required
+			// `!reportedKinds.contains("hardcoded_symmetric_key")` — a cross-kind SUPPRESSION that dropped
+			// the byte[] key when the SAME class already had a String key (e.g. `static String KEY="...";`
+			// + `static byte[] KEYARR; static{ KEYARR=new byte[16]; try{KEYARR[0]=65;...}catch...}` — both
+			// flowing to SecretKeySpec). The two are INDEPENDENT extractable keys (different material,
+			// different variables), not two forms of one key, so suppressing the byte[] one was a silent
+			// HIGH FN. The try-catch-around-fill form is the one jadx does NOT fold back to a `{}`
+			// literal (it keeps `new byte[16]` + element-wise stores), so this block was the ONLY arm that
+			// catches it — the suppression made it unreported. Verified: SizedKeepProbe (String+SIZED)
+			// reported only hardcoded_symmetric_key (count=1); after fix both fire (count=2). The
+			// `hardcoded_key_bytes` self-dedup gate stays (avoids double-reporting if the per-line
+			// HARDCODED_KEY_BYTES arm already caught a `byte[]{}` form). The sibling
+			// FIELD_BYTE_ARRAY_LITERAL block has NO cross-kind gate — this brings SIZED in line with it.
 
 			// Field-initializer byte-array literal (26th audit dimension): a key written as
 			// `static final byte[] KEY_BYTES = {65, 66, ..., 80}; ... new SecretKeySpec(KEY_BYTES, "AES")`.

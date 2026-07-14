@@ -627,6 +627,58 @@ class JadxFormMismatchTest {
 				"a runtime-filled read buffer must have ZERO literal stores — so the AND must not fire (FP guard)");
 	}
 
+	// ---- HardcodedCryptoScanCommand: cross-kind suppression (38th dim: String key + SIZED byte[] key) ----
+	// The SIZED block (above) used to gate on `!reportedKinds.contains("hardcoded_symmetric_key")` — a
+	// cross-kind SUPPRESSION that dropped the byte[] key when the same class ALSO had a String key. The two
+	// are INDEPENDENT extractable keys (different material, different variables), not two forms of one key.
+	// The real jadx form that triggers it: a try-catch-around-fill byte[] key (jadx does NOT fold this back
+	// to a `byte[]{}` literal — it keeps `new byte[16]` + element-wise stores) co-existing with a
+	// `static String KEY = "..."` field, both flowing to SecretKeySpec. Verified via SizedKeepProbe
+	// (javac→d8→jadx): before the fix count=1 (only hardcoded_symmetric_key); after count=2.
+	// These tests assert the two Pattern signals CO-EXIST in one decompiled class (the precondition the
+	// execute()-level cross-kind gate used to violate): the String-key field-indirect arm AND the SIZED
+	// byte[] AND (sink ∧ decl ∧ ≥2 stores) both hold, so both keys are independently reportable.
+
+	@Test
+	void stringKeyAndSizedByteKeyCoexistBothSignalsHold() {
+		// Real jadx form (SizedKeepProbe): String KEY field + try-catch-wrapped SIZED byte[] KEYARR fill,
+		// both flowing to SecretKeySpec. The String-key field-indirect arm AND the SIZED block's
+		// (sink ∧ decl ∧ ≥2 stores) AND must BOTH hold — neither key should suppress the other.
+		String decompiledClass = "public class SizedKeepProbe {\n"
+				+ "    static String KEY = \"MySecretKey123456\";\n"
+				+ "    static byte[] KEYARR = new byte[16];\n"
+				+ "    static {\n"
+				+ "        try {\n"
+				+ "            KEYARR[0] = 65;\n"
+				+ "            KEYARR[1] = 66;\n"
+				+ "            KEYARR[2] = 67;\n"
+				+ "            KEYARR[3] = 68;\n"
+				+ "        } catch (Exception e) {\n"
+				+ "        }\n"
+				+ "    }\n"
+				+ "    byte[] encStr() throws Exception {\n"
+				+ "        return new SecretKeySpec(KEY.getBytes(), \"AES\").getEncoded();\n"
+				+ "    }\n"
+				+ "    byte[] encArr() throws Exception {\n"
+				+ "        return new SecretKeySpec(KEYARR, \"AES\").getEncoded();\n"
+				+ "    }\n"
+				+ "}";
+		// String-key signal (field-indirect arm) holds:
+		assertTrue(HARDCODED_SYMMETRIC_KEY.matcher(decompiledClass).find(),
+				"the String KEY field must match the symmetric-key arm (one key)");
+		// SIZED byte[] signal (the AND that the SIZED block checks) ALSO holds:
+		assertTrue(CRYPTO_KEY_SINK.matcher(decompiledClass).find(), "class has a SecretKeySpec sink");
+		assertTrue(SIZED_KEY_ARRAY_DECL.matcher(decompiledClass).find(), "class has a sized new byte[16]");
+		int stores = 0;
+		for (String line : decompiledClass.split("\n")) {
+			if (ELEMENT_LITERAL_STORE.matcher(line).find()) {
+				stores++;
+			}
+		}
+		assertTrue(stores >= 2,
+				"the byte[] key has ≥2 literal stores (got " + stores + ") — the second independent key");
+	}
+
 	// ---- HardcodedCryptoScanCommand: field-initializer byte[] literal (26th dim: static field init) ----
 	// jadx does NOT inline a `static final byte[]` field into its use sites — it keeps the declaration
 	// `static final byte[] KEY_BYTES = {65, 66, ..., 80};` with the {} body. The local-variable arms
