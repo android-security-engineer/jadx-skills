@@ -51,6 +51,15 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 	 */
 	static final Pattern WAKELOCK_PARTIAL = Pattern.compile(
 			"newWakeLock\\s*\\(.*PARTIAL_WAKE_LOCK|PARTIAL_WAKE_LOCK|newWakeLock\\s*\\(\\s*1\\b");
+	/**
+	 * Captures the variable a {@code newWakeLock(...)} result is assigned to, so the missing-release()
+	 * check can be BOUND to that variable (51st audit dim). jadx keeps the assignment form
+	 * {@code this.wakeLock = (...).newWakeLock(1, "tag");} (verified vs real javac&#8594;d8&#8594;jadx) — the
+	 * receiver-side variable name ({@code wakeLock}) is captured here (the {@code this.} prefix is
+	 * optional). Package-private for testing.
+	 */
+	static final Pattern WAKELOCK_VAR = Pattern.compile(
+			"(?:this\\.)?(\\w+)\\s*=\\s*[^=;{}]*newWakeLock\\s*\\(");
 
 	private static final class Rule {
 		final Pattern pattern;
@@ -144,7 +153,19 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 				// WAKELOCK_PARTIAL detector (covers both the identifier and the folded `1` form) to
 				// detect a partial wakelock, then check for a missing release(). Verified via
 				// javac→d8→jadx: newWakeLock(1, "tag") now sets the flag when no release() is present.
-				if (WAKELOCK_PARTIAL.matcher(code).find() && !code.contains("release()")) {
+				// 51st audit dim: the release() check is BOUND to the wakelock variable. The old bare
+				// `!code.contains("release()")` matched ANY release() — MediaPlayer/Camera/Surface/
+				// SoundPool.release() are generic resource-release methods, and a class holding an
+				// unreleased partial wakelock that ALSO manages a MediaPlayer (common — A/V playback is
+				// the typical wakelock use case) had `code.contains("release()")=true` → the flag was
+				// SILENTLY DROPPED (verified vs real javac→d8→jadx: AwWakelockMediaPlayer acquires a
+				// wakelock and only calls player.release(), never wakeLock.release(); the flag was false).
+				// jadx keeps `this.wakeLock = (...).newWakeLock(1, "tag")`, so WAKELOCK_VAR captures the
+				// receiver variable and wakelockReleased() checks THAT variable's .release() — an
+				// unrelated player.release() no longer suppresses. When no assignment variable is found
+				// (a chain like pm.newWakeLock(...).acquire()), fall back to the bare contains() check
+				// (conservative — avoids a new FP where the release genuinely is present).
+				if (WAKELOCK_PARTIAL.matcher(code).find() && !wakelockReleased(code)) {
 					partialWakeLockWithoutRelease = true;
 				}
 			}
@@ -179,6 +200,37 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 		data.put("partialWakeLockWithoutRelease", partialWakeLockWithoutRelease);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * True iff the wakelock variable is released. Binds the release() check to the variable that received
+	 * {@code newWakeLock(...)} (51st audit dim): captures the assignment target via {@link #WAKELOCK_VAR}
+	 * (jadx keeps {@code this.wakeLock = (...).newWakeLock(1, "tag")}), then checks whether THAT variable
+	 * has a {@code .release()} call — so an unrelated {@code player.release()} (MediaPlayer/Camera/...)
+	 * no longer suppresses the missing-release flag. When no assignment variable is found (a chain like
+	 * {@code pm.newWakeLock(...).acquire()} with no assignment), falls back to the bare
+	 * {@code code.contains("release()")} check (conservative — avoids a new FP where the release is
+	 * genuinely present). Package-private for testing.
+	 */
+	static boolean wakelockReleased(String code) {
+		java.util.regex.Matcher vm = WAKELOCK_VAR.matcher(code);
+		boolean foundVar = false;
+		while (vm.find()) {
+			foundVar = true;
+			String varName = vm.group(1);
+			// Match <var>.release() OR this.<var>.release() (jadx keeps the this. prefix for fields).
+			String quoted = java.util.regex.Pattern.quote(varName);
+			java.util.regex.Pattern varRelease = java.util.regex.Pattern.compile(
+					"(?:this\\.)?" + quoted + "\\s*\\.\\s*release\\s*\\(\\s*\\)");
+			if (varRelease.matcher(code).find()) {
+				return true;
+			}
+		}
+		// No assignment variable found — fall back to the bare contains() check (conservative).
+		if (!foundVar) {
+			return code.contains("release()");
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String cls, int line, String kind, String severity, String detail) {
