@@ -98,6 +98,15 @@ public class NetworkSecurityConfigCommand extends AbstractCommand {
 			configs.add(evalConfig("domain-config", domains, dm.group(1), dm.group(2), findings));
 		}
 
+		// Top-level pin-set (64th audit dim). Android's <pin-set> is a DIRECT child of
+		// <network-security-config> (the global pin-set), NOT inside base-config/domain-config — but the
+		// evalConfig() loop above only scans pin-set WITHIN a base/domain-config body, so a top-level pin-set
+		// (the common form) was never evaluated: no pinCount, no pin_set_expired, no pin_set_no_backup — a
+		// silent FN on certificate-pinning posture (a pinned app looked unpinned). Evaluate it separately
+		// here against the whole NSC text. Domain-config-nested pin-sets are still handled by evalConfig()
+		// (their body is the domain-config group), so no double-reporting.
+		evaluateTopLevelPinSet(nsc, configs, findings);
+
 		data.put("configs", configs);
 		data.put("findings", findings);
 		data.put("findingCount", findings.size());
@@ -128,7 +137,7 @@ public class NetworkSecurityConfigCommand extends AbstractCommand {
 			Matcher pm = Pattern.compile("<pin-set\\b([^>]*)>", Pattern.DOTALL).matcher(body);
 			if (pm.find()) {
 				String expiration = attr(pm.group(1), "expiration");
-				int pinCount = countMatches(body, "<pin\\b");
+				int pinCount = countPinElements(body);
 				cfg.put("pinCount", pinCount);
 				if (expiration != null && !expiration.isEmpty()) {
 					cfg.put("pinExpiration", expiration);
@@ -174,13 +183,98 @@ public class NetworkSecurityConfigCommand extends AbstractCommand {
 		return f;
 	}
 
+	/**
+	 * Evaluates a TOP-LEVEL {@code <pin-set>} (a direct child of {@code <network-security-config>}, applying
+	 * to ALL connections) against the whole NSC text. Android's pin-set is a top-level element, but the
+	 * {@link #evalConfig} loop only scans pin-set WITHIN a base/domain-config body — so a top-level pin-set
+	 * (the common/global form) was never evaluated (64th audit dim, silent FN: a pinned app looked unpinned,
+	 * no pinCount/pin_set_expired/pin_set_no_backup). This finds each {@code <pin-set>} in {@code nsc} that is
+	 * NOT inside a {@code <domain-config>} (those are handled by {@link #evalConfig}) and reports it as a
+	 * global pin-set config. Supports jadx's self-closing form {@code <pin-set .../>} (empty pin-set) and the
+	 * {@code <pin-set ...>...</pin-set>} form. Package-private for testing.
+	 */
+	static void evaluateTopLevelPinSet(String nsc, List<Map<String, Object>> configs,
+			List<Map<String, Object>> findings) {
+		if (nsc == null || !nsc.contains("<pin-set")) {
+			return;
+		}
+		// Ranges of all <domain-config>...</domain-config> blocks — a pin-set inside one of these is
+		// domain-scoped and handled by evalConfig(); skip it here to avoid double-reporting.
+		List<int[]> domainRanges = new ArrayList<>();
+		Matcher dm = Pattern.compile("<domain-config\\b[^>]*>.*?</domain-config>", Pattern.DOTALL).matcher(nsc);
+		while (dm.find()) {
+			domainRanges.add(new int[] {dm.start(), dm.end()});
+		}
+		String scope = "all (top-level pin-set)";
+		// <pin-set\b([^>]*)> matches both <pin-set ...> and the self-closing <pin-set .../> (the "/" is in [^>]*).
+		Matcher pm = Pattern.compile("<pin-set\\b([^>]*)>", Pattern.DOTALL).matcher(nsc);
+		while (pm.find()) {
+			int ps = pm.start();
+			boolean insideDomain = false;
+			for (int[] r : domainRanges) {
+				if (ps >= r[0] && ps < r[1]) {
+					insideDomain = true;
+					break;
+				}
+			}
+			if (insideDomain) {
+				continue; // domain-scoped pin-set — handled by evalConfig()
+			}
+			String attrs = pm.group(1);
+			String expiration = attr(attrs, "expiration");
+			// The pin-set's own block: a self-closing <pin-set .../> (attrs ends with '/') has 0 pins; a block
+			// <pin-set ...>...</pin-set> form's <pin> children sit between the opening tag and </pin-set>.
+			// Counting <pin> only within this block avoids mis-counting pins from a sibling domain-config's
+			// pin-set (and from a self-closing pin-set grabbing the rest of the NSC as its "block").
+			int pinCount;
+			if (attrs != null && attrs.trim().endsWith("/")) {
+				pinCount = 0; // self-closing pin-set — no <pin> children
+			} else {
+				int blockEnd = nsc.indexOf("</pin-set>", ps);
+				String pinSetBlock = blockEnd >= 0 ? nsc.substring(ps, blockEnd) : nsc.substring(ps);
+				pinCount = countPinElements(pinSetBlock);
+			}
+			Map<String, Object> cfg = new LinkedHashMap<>();
+			cfg.put("type", "pin-set");
+			cfg.put("cleartextTrafficPermitted", null);
+			cfg.put("trustsUserCa", false);
+			cfg.put("certificatePinning", true);
+			cfg.put("pinCount", pinCount);
+			if (expiration != null && !expiration.isEmpty()) {
+				cfg.put("pinExpiration", expiration);
+				Boolean expired = isPastDate(expiration);
+				if (Boolean.TRUE.equals(expired)) {
+					cfg.put("pinExpired", true);
+					findings.add(finding("pin_set_expired", "high", scope,
+							"Certificate pinning expired on " + expiration + " for " + scope
+									+ " — Android silently falls back to system trust; pins no longer enforced"));
+				} else if (expired != null) {
+					cfg.put("pinExpired", false);
+				}
+			}
+			if (pinCount == 1) {
+				findings.add(finding("pin_set_no_backup", "low", scope,
+						"pin-set for " + scope + " has a single pin and no backup — key rotation "
+								+ "would brick TLS; include a backup pin"));
+			}
+			configs.add(cfg);
+		}
+	}
+
 	private static String attr(String attrs, String name) {
 		Matcher m = Pattern.compile(Pattern.quote(name) + "\\s*=\\s*\"([^\"]*)\"").matcher(attrs);
 		return m.find() ? m.group(1) : null;
 	}
 
-	private static int countMatches(String text, String regex) {
-		Matcher m = Pattern.compile(regex).matcher(text);
+	/**
+	 * Counts the {@code <pin>} elements inside a pin-set body. The naive {@code <pin\b} regex also matched
+	 * {@code <pin-set} (the {@code n|−} boundary is a word boundary), so {@code pinCount} was always
+	 * +1 the true count: 0 real pins → 1 (false {@code pin_set_no_backup}), 1 real pin → 2 (missed
+	 * {@code pin_set_no_backup}). {@code <pin(?=[\s/>])} requires a whitespace, {@code >}, or {@code /}
+	 * after {@code pin}, excluding {@code -set} (64th audit dim). Package-private for testing.
+	 */
+	static int countPinElements(String body) {
+		Matcher m = Pattern.compile("<pin(?=[\\s/>])").matcher(body);
 		int n = 0;
 		while (m.find()) {
 			n++;
