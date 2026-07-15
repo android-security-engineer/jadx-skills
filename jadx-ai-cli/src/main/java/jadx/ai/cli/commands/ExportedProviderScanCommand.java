@@ -97,9 +97,21 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 	static final Pattern URI_SOURCE = Pattern.compile(
 			"uri\\.getPathSegments|getLastPathSegment|uri\\.getPath|getPathSegments\\s*\\(|"
 					+ "uri\\.getQueryParameter|ContentUris\\.parseId");
-	/** A canonical-path / normalize / prefix-bound guard that suppresses path traversal. Package-private for testing. */
+	/**
+	 * A canonical-path / normalize guard that suppresses path traversal. Package-private for testing.
+	 *
+	 * <p>Only genuine path-normalisation APIs qualify — {@code getCanonicalPath} / {@code getCanonicalFile}
+	 * / {@code toRealPath} / {@code normalize(...)}. A bare {@code .startsWith(} is NOT a canonicalisation
+	 * guard: it is an unchecked prefix string-compare, routinely used on an unrelated value such as
+	 * {@code authority.startsWith("com.example")} for authority ROUTING, which has nothing to do with
+	 * confining a {@code new File(uri.getLastPathSegment())}. Counting {@code .startsWith(} as a guard let
+	 * any such unrelated call swallow the whole path-traversal class — a silent HIGH FN (verified vs real
+	 * javac&#8594;d8&#8594;jadx: the provider with {@code authority.startsWith} + an unguarded
+	 * {@code new File(getLastPathSegment)} reported only {@code provider_uri_trusted}, no
+	 * {@code provider_path_traversal}). {@code .startsWith(} was removed (42nd audit dim).
+	 */
 	static final Pattern CANONICAL_GUARD = Pattern.compile(
-			"getCanonicalPath|getCanonicalFile|toRealPath|normalize\\s*\\(|\\.startsWith\\s*\\(");
+			"getCanonicalPath|getCanonicalFile|toRealPath|normalize\\s*\\(");
 	// FLAG_GRANT_READ_URI_PERMISSION=1, FLAG_GRANT_WRITE_URI_PERMISSION=2 — verified against
 	// android.jar: in android.content.Intent NO other flag equals 1/2/3, so the small literal
 	// is unambiguous. Both static final int, jadx folds to addFlags(1|2|3)/setFlags(1|2|3) —
@@ -141,8 +153,9 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 			}
 			providerClasses++;
 
-			// A canonical/normalize/startsWith guard anywhere in the class suppresses the
-			// path-traversal class (the class is validating its file paths).
+			// A canonical/normalize guard anywhere in the class suppresses the path-traversal class (the
+			// class is validating its file paths via a real canonicalisation API). Note: a bare
+			// .startsWith( is intentionally NOT a guard — see CANONICAL_GUARD.
 			boolean classGuardsPath = CANONICAL_GUARD.matcher(code).find();
 			boolean classHasOpenFile = OPENFILE_CTX.matcher(code).find();
 			// URI_SOURCE is matched at CLASS scope: a real openFile reads the path segment on one line

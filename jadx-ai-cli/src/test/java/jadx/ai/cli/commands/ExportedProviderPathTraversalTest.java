@@ -92,4 +92,36 @@ class ExportedProviderPathTraversalTest {
 		assertFalse(firesOnFileSinkLine(code),
 				"URI source without a File sink is not path traversal");
 	}
+
+	// --- 42nd audit dim: a bare .startsWith( is NOT a canonicalisation guard ---
+
+	/**
+	 * Authority routing with {@code authority.startsWith(...)} — an UNRELATED prefix compare on the
+	 * authority, not a path canonicalisation guard. Before the fix CANONICAL_GUARD matched any
+	 * {@code .startsWith(} and swallowed the whole path-traversal class here — a silent HIGH FN
+	 * (verified vs real javac&#8594;d8&#8594;jadx: this provider reported only provider_uri_trusted).
+	 */
+	private static final String STARTSWITH_AUTHORITY_ROUTE_CODE = String.join("\n",
+			"public ParcelFileDescriptor openFile(Uri uri, String mode) {",
+			"  if (uri.getAuthority().startsWith(\"com.example\")) {",
+			"    File f = new File(uri.getLastPathSegment());",
+			"  }",
+			"  return null;",
+			"}");
+
+	@Test
+	void bareStartsWithIsNotACanonicalGuardSoPathTraversalFires() {
+		assertTrue(firesOnFileSinkLine(STARTSWITH_AUTHORITY_ROUTE_CODE),
+				"a bare .startsWith( on the AUTHORITY is authority routing, not a path guard — removing it "
+						+ "from CANONICAL_GUARD means an unguarded new File(getLastPathSegment) now fires "
+						+ "provider_path_traversal (was a silent HIGH FN: the unrelated startsWith suppressed it)");
+	}
+
+	@Test
+	void realCanonicalGuardStillSuppressesAfterStartsWithRemoval() {
+		// GUARDED_CODE has getCanonicalPath() — a real guard — so it still suppresses. Regression guard
+		// for the 42nd-dim fix: deleting .startsWith( from CANONICAL_GUARD must NOT weaken the real guard.
+		assertFalse(firesOnFileSinkLine(GUARDED_CODE),
+				"a getCanonicalPath() guard must still suppress path traversal after .startsWith( was removed");
+	}
 }
