@@ -171,6 +171,18 @@ public class WebviewScanCommand extends AbstractCommand {
 	static final Pattern SSL_ERROR_HANDLER = Pattern.compile(
 			"onReceivedSslError\\s*\\([^)]*SslErrorHandler\\s+(\\w+)\\s*[,)]");
 
+	/**
+	 * A REAL {@code onReceivedSslError} token — CODE-sink, matched OUTSIDE string literals. Package-private
+	 * for testing (76th audit dim). {@code hasSslBypass} gate 1 used {@code code.contains("onReceivedSslError")}
+	 * — a bare substring match that ALSO matched a string literal like a doc string
+	 * {@code "override onReceivedSslError(WebView, SslErrorHandler handler, ...) and call handler.proceed()"}
+	 * (verified vs real javac→d8→jadx: jadx preserves string-literal values). Combined with gate 2
+	 * ({@link #SSL_ERROR_HANDLER}) and gate 3 ({@code <handlerName>.proceed(}) ALSO being bare finds, a class
+	 * with NO real override but such a doc string FP'd {@code ssl_error_ignored}/high (same shape as
+	 * command-injection 68th / webview-url 69th / serialization 70th / entrypoint 75th — the FP subtype).
+	 */
+	static final Pattern ON_RECEIVED_SSL_ERROR = Pattern.compile("onReceivedSslError");
+
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
 		this.packageFilter = (String) args.get("package");
@@ -253,7 +265,16 @@ public class WebviewScanCommand extends AbstractCommand {
 	 * handler that calls {@code cancel()} never matches (cancel != proceed). Package-private for testing.
 	 */
 	static boolean hasSslBypass(String code) {
-		if (code == null || !code.contains("onReceivedSslError")) {
+		// Gate 1: onReceivedSslError matched OUTSIDE string literals (76th audit dim). The old
+		// code.contains("onReceivedSslError") bare-substring gate ALSO matched a doc string mentioning the
+		// method, and combined with gates 2/3 (also bare finds) a class with NO real override but such a doc
+		// string FP'd ssl_error_ignored/high (same shape as command-injection 68th / serialization 70th).
+		if (code == null || !jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, ON_RECEIVED_SSL_ERROR)) {
+			return false;
+		}
+		// Gate 2: a REAL onReceivedSslError(...SslErrorHandler <name>...) signature in a CODE span. The
+		// bare SSL_ERROR_HANDLER.matcher(code).find() also matched the signature inside a doc string.
+		if (!jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, SSL_ERROR_HANDLER)) {
 			return false;
 		}
 		java.util.regex.Matcher h = SSL_ERROR_HANDLER.matcher(code);
@@ -261,7 +282,9 @@ public class WebviewScanCommand extends AbstractCommand {
 			String handlerName = h.group(1);
 			java.util.regex.Pattern handlerProceed = java.util.regex.Pattern.compile(
 					java.util.regex.Pattern.quote(handlerName) + "\\.proceed\\s*\\(");
-			if (handlerProceed.matcher(code).find()) {
+			// Gate 3: <handlerName>.proceed( matched OUTSIDE string literals — a real proceed() call on the
+			// captured handler, not a doc-string mention.
+			if (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, handlerProceed)) {
 				return true;
 			}
 		}
