@@ -129,6 +129,18 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 	static final Pattern MSGDIGEST_INSTANCE_ARG = Pattern.compile(
 			"MessageDigest\\.getInstance\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
 	/**
+	 * Captures the argument passed to {@code Cipher.getInstance(...)} when it is NOT an inline literal —
+	 * i.e. a field/local reference like {@code Cipher.getInstance(CBC_ALGO)}. jadx does NOT inline a
+	 * {@code static final String CBC_ALGO = "AES/CBC/PKCS5Padding"} constant into the getInstance call
+	 * site (verified vs real javac&#8594;d8&#8594;jadx: {@code Cipher.getInstance(CBC_ALGO)} keeps the field ref on
+	 * the call line, {@code "AES/CBC/PKCS5Padding"} stays on the field line), so the per-line {@link #NO_IV}
+	 * arm (which needs the {@code "AES/CBC} literal on the getInstance line) missed the CBC-no-IV field
+	 * form — a silent FN ({@code no_iv_specified} via an externalized constant). Package-private for
+	 * testing (44th audit dimension). Used by the field-indirect no_iv fallback in {@code execute}.
+	 */
+	static final Pattern NO_IV_INSTANCE_ARG = Pattern.compile(
+			"Cipher\\.getInstance\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
+	/**
 	 * Weak key sizes — below recommended minimums. Covers the legacy {@code keySize=} assignment AND
 	 * the API 23+ AndroidKeyStore standard {@code KeyGenParameterSpec.Builder.setKeySize(int)} setter:
 	 * modern Android crypto code sets the key size via {@code spec.setKeySize(64)}, which the bare
@@ -314,6 +326,37 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 								hasWeakHash = true;
 							}
 							break;
+						}
+					}
+				}
+				// Field-indirect CBC-no-IV (44th audit dim): jadx does NOT inline a
+				// `static final String CBC_ALGO = "AES/CBC/PKCS5Padding"` constant into the
+				// Cipher.getInstance(...) call site (verified vs real javac→d8→jadx: getInstance(CBC_ALGO)
+				// keeps the field ref on the call line, the "AES/CBC..." literal stays on the field line), so
+				// the per-line NO_IV arm (which needs the "AES/CBC literal on the getInstance line) missed this
+				// form — a silent FN (no_iv_specified via an externalized CBC constant). Recovered by capturing
+				// the getInstance argument name, resolving it to its field-assignment literal, and checking
+				// that the literal is a CBC transformation. Reuses the class-scope classHasIvSpec suppression
+				// (same FP guard as the per-line NO_IV arm: a class that uses IvParameterSpec is treated as
+				// IV-aware). The name-binding means a class whose getInstance arg is a non-CBC algo but which
+				// has an UNRELATED CBC literal does NOT fire — the literal must be the very value passed to
+				// getInstance. ONE/class. lineNumber 0 (class-scope).
+				if (findings.size() < limit
+						&& !reportedKinds.contains("no_iv_specified") && !classHasIvSpec) {
+					java.util.regex.Matcher nm = NO_IV_INSTANCE_ARG.matcher(code);
+					while (nm.find()) {
+						String argName = nm.group(1);
+						java.util.regex.Pattern argCbcLiteral = java.util.regex.Pattern.compile(
+								"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"([^\"]*CBC[^\"]*)\"");
+						java.util.regex.Matcher lm = argCbcLiteral.matcher(code);
+						if (lm.find()) {
+							findings.add(finding("no_iv_specified", "medium", fullName, 0,
+									"CBC mode without explicit IV (field-indirect form — the constant passed "
+											+ "to Cipher.getInstance() is a \"" + lm.group(1)
+											+ "\" literal) — defaults to all-zero IV; use IvParameterSpec with "
+											+ "random IV"));
+							reportedKinds.add("no_iv_specified");
+							break; // ONE/class for the field-indirect no_iv arm
 						}
 					}
 				}
