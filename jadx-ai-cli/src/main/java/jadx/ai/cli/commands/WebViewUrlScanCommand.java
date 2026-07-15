@@ -66,10 +66,20 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 			"shouldOverrideUrlLoading");
 	private static final Pattern NEW_LOAD_IN_OVERRIDE = Pattern.compile(
 			"loadUrl\\s*\\(|loadData\\s*\\(|loadDataWithBaseURL\\s*\\(");
-	/** Whitelist/validation patterns. */
+	/** Whitelist/validation patterns. Only URL-specific signals — the bare {@code equals(}/{@code contains(}/
+	 *  {@code indexOf(}/{@code matches(}/{@code startsWith(}/{@code endsWith(} arms were REMOVED (50th
+	 *  audit dim): they are near-universal Java methods (jadx preserves method names), so a WebView class
+	 *  that loads an untrusted intent URL with NO host/scheme whitelist but which has an unrelated
+	 *  {@code action.equals("android.intent.action.MAIN")} (intent-action routing) or any Bundle/List
+	 *  {@code contains(}/{@code equals(} call had {@code classHasWhitelist=true} → {@code url_no_whitelist}
+	 *  /medium was SILENTLY DROPPED AND {@code url_whitelist}/info FALSELY fired (verified vs real
+	 *  javac→d8→jadx: a class with {@code action.equals("...MAIN")} + {@code loadUrl(getIntent().getDataString())}
+	 *  and no real host/scheme check reported url_whitelist/info FP and dropped url_no_whitelist/medium).
+	 *  A real URL whitelist almost always parses the host/scheme ({@code getHost(}/{@code getScheme(}) or
+	 *  names itself ({@code ALLOWED_HOSTS}/{@code whitelist}/{@code allowedDomains}) or compiles a
+	 *  {@code Pattern} — those specific arms remain. */
 	private static final Pattern WHITELIST = Pattern.compile(
-			"contains\\s*\\(|startsWith\\s*\\(|endsWith\\s*\\(|equals\\s*\\(|"
-					+ "indexOf\\s*\\(|matches\\s*\\(|Pattern\\.compile|"
+			"Pattern\\.compile|"
 					+ "ALLOWED_HOSTS|ALLOWED_DOMAINS|WHITELIST|whitelist|allowedHosts|allowedDomains|"
 					+ "getHost\\s*\\(|getScheme\\s*\\(");
 
@@ -124,7 +134,12 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				// URL from Intent loaded into WebView
+				// URL from Intent loaded into WebView. NO `continue` (50th audit dim): url_from_intent
+				// (high, URL-from-Intent source risk) and url_no_whitelist (medium, no host/scheme guard)
+				// are ORTHOGONAL — a WebView that loads an intent URL with no whitelist has BOTH, and the
+				// old `continue` dropped url_no_whitelist on the same loadUrl line (silent medium FN). Fall
+				// through to the url_no_whitelist arm so both collect. url_from_intent keeps its ONE/class
+				// dedup (reportedUrlFromIntent).
 				if (!reportedUrlFromIntent && LOAD_URL.matcher(line).find()
 						&& classHasUrlFromIntent) {
 					findings.add(finding("url_from_intent", "high", fullName, i + 1,
@@ -133,7 +148,6 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 									+ "before loading"));
 					highSeverityCount++;
 					reportedUrlFromIntent = true;
-					continue;
 				}
 
 				// Open redirect in shouldOverrideUrlLoading
