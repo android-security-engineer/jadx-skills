@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import picocli.CommandLine.Command;
@@ -53,9 +52,14 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum number of findings", defaultValue = "200")
 	protected int limit = 200;
 
-	/** Gate: only scan classes touching screen-capture related APIs. */
+	/** Gate: only scan classes touching screen-capture related APIs OR window-flag calls (FLAG_SECURE posture). */
 	private static final Pattern SCREEN_MARKER = Pattern.compile(
-			"FLAG_SECURE|\\b8192\\b|MediaProjection|VirtualDisplay|createVirtualDisplay|Screenshot|PixelCopy|takeScreenshot|ScreenCapture");
+			"FLAG_SECURE|\\b8192\\b|MediaProjection|VirtualDisplay|createVirtualDisplay|Screenshot|PixelCopy|takeScreenshot|ScreenCapture"
+					// A setFlags/addFlags call may carry a folded OR-combo of window flags (e.g. 8320 =
+					// FLAG_SECURE|FLAG_KEEP_SCREEN_ON) whose decimal has NO "8192" token and whose
+					// identifier is folded away — so it would otherwise be skipped at the gate (62nd dim).
+					// Match any setFlags/addFlags call so the bit-test below can decide.
+					+ "|setFlags\\s*\\(|addFlags\\s*\\(");
 
 	/**
 	 * A real {@code FLAG_SECURE} application to a window — {@code setFlags(8192, 8192)} /
@@ -69,11 +73,30 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 	 * amplifier), and {@code flag_secure_set} never fired. Now the literal-8192 arms (within a
 	 * setFlags/addFlags call, so a bare 8192 elsewhere does not false-positive) come FIRST; the
 	 * identifier arms remain for source-form code. Package-private so a test can assert it.
+	 * <p>The single-value {@code \b8192\b} arm cannot cover a folded OR-combination of window flags
+	 * (62nd audit dim, same family as the 59th/60th/61st-dim OR-combos): {@code FLAG_SECURE | FLAG_KEEP_SCREEN_ON}
+	 * (8192 | 128) folds to {@code 8320}, so jadx emits {@code setFlags(8320, 8320)} — {@code \b8192\b} does
+	 * not match 8320 and the identifier is gone. A defended "secure + keep-on" Activity would then have
+	 * {@code classHasFlagSecure=false} → falsely flagged {@code flag_secure_absent}/high, AND {@code flag_secure_set}
+	 * /info would be a silent FN. The {@link #windowFlagsLiteralHasSecureBit} bit-test covers the folded combo
+	 * (the 0x2000 bit survives any OR with non-overlapping flags) without enumerating each combo.
 	 */
 	static final Pattern FLAG_SECURE_ON_WINDOW = Pattern.compile(
 			"setFlags\\s*\\([^)]*\\b8192\\b|addFlags\\s*\\(\\s*\\b8192\\b"
 					+ "|setFlags\\s*\\(.*FLAG_SECURE|addFlags\\s*\\(.*FLAG_SECURE"
 					+ "|FLAG_SECURE.*setFlags|FLAG_SECURE.*addFlags");
+	/**
+	 * The FLAG_SECURE bitmask (0x2000 = 8192). {@code FLAG_SECURE | FLAG_KEEP_SCREEN_ON} (8192 | 128) and
+	 * similar OR-combinations of {@code static final int} window flags are folded by javac into a SINGLE new
+	 * decimal (e.g. 8320) whose value has the FLAG_SECURE bit set but is neither 8192 nor the identifier —
+	 * so {@link #FLAG_SECURE_ON_WINDOW}'s {@code \b8192\b} arm misses it (62nd audit dim, same family as the
+	 * 59th/60th/61st-dim OR-combos). A setFlags/addFlags call whose folded literal has this bit set IS securing
+	 * the window. Package-private for testing.
+	 */
+	static final long FLAG_SECURE_BIT = 0x2000L;
+	/** A setFlags/addFlags call — its argument literal is tested for the FLAG_SECURE bit. Package-private. */
+	static final Pattern WINDOW_FLAGS_CALL = Pattern.compile(
+			"(?:setFlags|addFlags)\\s*\\([^)]*\\)");
 	/** An Activity-class marker — only Activity windows are candidates for FLAG_SECURE absence. */
 	static final Pattern ACTIVITY_MARKER = Pattern.compile(
 			"extends\\s+(Activity|AppCompatActivity|FragmentActivity|BaseActivity|ActionBarActivity)"
@@ -120,7 +143,8 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 			// Class-level checks
 			// hasFlagSecure uses the REAL setFlags/addFlags application, not the bare FLAG_SECURE literal —
 			// a comment or a mask-only setFlags(0, ...) mentioning FLAG_SECURE must NOT count as defended.
-			boolean classHasFlagSecure = FLAG_SECURE_ON_WINDOW.matcher(code).find();
+			boolean classHasFlagSecure = FLAG_SECURE_ON_WINDOW.matcher(code).find()
+				|| windowFlagsLiteralHasSecureBit(code);
 			boolean classIsActivity = ACTIVITY_MARKER.matcher(code).find();
 			boolean classHasMediaProjection = MEDIA_PROJECTION.matcher(code).find();
 			boolean classHasScreenshotApi = SCREENSHOT_API.matcher(code).find();
@@ -156,8 +180,10 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				// FLAG_SECURE set on window — defence inventory
-				if (!reportedFlagSecure && FLAG_SECURE_ON_WINDOW.matcher(line).find()) {
+				// FLAG_SECURE set on window — defence inventory (the bit-test covers the folded OR-combo,
+				// e.g. setFlags(8320, 8320) = FLAG_SECURE|FLAG_KEEP_SCREEN_ON, that the \b8192\b arm misses).
+				if (!reportedFlagSecure
+						&& (FLAG_SECURE_ON_WINDOW.matcher(line).find() || windowFlagsLiteralHasSecureBit(line))) {
 					findings.add(finding("flag_secure_set", "info", fullName, i + 1,
 							"FLAG_SECURE set on window — screen-capture defence present; "
 									+ "screenshots and screen recordings will show a black canvas"));
@@ -195,6 +221,35 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 		data.put("hasScreenshotApi", hasScreenshotApi);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * True iff a {@code setFlags(...)}/ {@code addFlags(...)} call in {@code code} has a decimal/hex literal
+	 * argument with the {@link #FLAG_SECURE_BIT} set — i.e. a javac-folded OR-combination of window flags
+	 * that includes FLAG_SECURE (e.g. {@code setFlags(8320, 8320)} = FLAG_SECURE|FLAG_KEEP_SCREEN_ON). Covers
+	 * the folded-combo form the {@link #FLAG_SECURE_ON_WINDOW} {@code \b8192\b} arm misses (62nd audit dim,
+	 * same family as the 60th-dim ScreenshotLeak fix). Package-private for testing.
+	 */
+	static boolean windowFlagsLiteralHasSecureBit(String code) {
+		if (code == null) {
+			return false;
+		}
+		java.util.regex.Matcher cm = WINDOW_FLAGS_CALL.matcher(code);
+		while (cm.find()) {
+			String call = cm.group();
+			java.util.regex.Matcher im = java.util.regex.Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b").matcher(call);
+			while (im.find()) {
+				try {
+					long v = Long.decode(im.group());
+					if ((v & FLAG_SECURE_BIT) != 0) {
+						return true;
+					}
+				} catch (NumberFormatException e) {
+					// skip
+				}
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String kind, String severity, String className, int line, String detail) {
