@@ -11,9 +11,9 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
 import jadx.ai.cli.output.JsonOutput;
+import jadx.ai.cli.util.ManifestUtil;
 import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
-import jadx.api.ResourceFile;
 
 /**
  * Scans for NFC handling — an externally-reachable attack surface where another app or a
@@ -109,7 +109,7 @@ public class NfcScanCommand extends AbstractCommand {
 		boolean hasNfcManifestFilter = false;
 		List<String> nfcTechList = new ArrayList<>();
 
-		String manifest = loadManifest(decompiler);
+		String manifest = ManifestUtil.loadManifestText(decompiler);
 		if (manifest != null) {
 			// jadx decodes the binary manifest to literal action names, e.g.
 			// <action android:name="android.nfc.action.NDEF_DISCOVERED"/> — the value is the FULL
@@ -122,12 +122,13 @@ public class NfcScanCommand extends AbstractCommand {
 					|| manifest.contains("android.nfc.action.TAG_DISCOVERED")) {
 				hasNfcManifestFilter = true;
 			}
-			// <tech> entries inside a tech-list xml resource
-			java.util.regex.Matcher techM = Pattern.compile(
-					"<tech\\b[^>]*>\\s*([\\w.]+)\\s*</tech>").matcher(manifest);
-			while (techM.find()) {
-				nfcTechList.add(techM.group(1));
-			}
+			// <tech> entries live in a tech-list XML RESOURCE (res/xml/<name>.xml), referenced from the
+			// manifest via <meta-data android:name="android.nfc.action.TECH_DISCOVERED"
+			// android:resource="@xml/<name>"/>. The <tech> element NEVER appears in the manifest itself,
+			// so scanning the manifest for <tech> (the old code) found nothing — nfcTechList was always
+			// empty (silent FN on the NFC attack-surface inventory, 65th audit dim). Resolve the resource
+			// reference and scan the tech-list resource text instead.
+			nfcTechList = extractTechList(decompiler, manifest);
 		}
 
 		for (JavaClass cls : decompiler.getClasses()) {
@@ -188,18 +189,72 @@ public class NfcScanCommand extends AbstractCommand {
 		return f;
 	}
 
-	private static String loadManifest(JadxDecompiler decompiler) {
-		for (ResourceFile res : decompiler.getResources()) {
-			String name = res.getOriginalName();
-			if (name != null && name.replace('\\', '/').endsWith("AndroidManifest.xml")) {
-				try {
-					return res.loadContent().getText().toString();
-				} catch (Exception e) {
-					return null;
-				}
-			}
+	/**
+	 * Extracts the declared NFC tech classes from the tech-list XML RESOURCE referenced by the manifest.
+	 * Android's tech-list is a separate {@code res/xml/<name>.xml} resource (containing
+	 * {@code <tech-list><tech>android.nfc.tech.Ndef</tech>...</tech-list>}), referenced from the manifest via
+	 * {@code <meta-data android:name="android.nfc.action.TECH_DISCOVERED" android:resource="@xml/<name>"/>}.
+	 * The {@code <tech>} element NEVER appears in the manifest itself, so the old manifest-only scan found
+	 * nothing — {@code nfcTechList} was always empty (65th audit dim, silent FN). This resolves the
+	 * {@code @xml/<name>} reference and scans the resource text; if the reference is missing/ unloadable it
+	 * falls back to scanning any XML resource whose name contains "tech" (a tech-list resource). The
+	 * {@code ([\w.]+)} capture tolerates jadx's multi-line form {@code <tech>android.nfc.tech.Ndef\n</tech>}
+	 * (DOTALL + trim). Package-private for testing.
+	 */
+	static List<String> extractTechList(JadxDecompiler decompiler, String manifest) {
+		List<String> techs = new ArrayList<>();
+		if (manifest == null) {
+			return techs;
 		}
-		return null;
+		// Resolve the @xml/<name> resource referenced by the TECH_DISCOVERED meta-data.
+		String resName = resolveTechListResourceName(manifest);
+		String techXml = null;
+		if (resName != null) {
+			techXml = ManifestUtil.loadResourceText(decompiler, resName);
+		}
+		if (techXml == null) {
+			// Fallback: scan any XML resource whose name contains "tech" (a tech-list resource) — covers
+			// apps whose meta-data reference jadx couldn't surface or that use a non-standard name.
+			techXml = ManifestUtil.loadResourceText(decompiler, "tech");
+		}
+		if (techXml == null) {
+			return techs;
+		}
+		return parseTechEntries(techXml);
+	}
+
+	/**
+	 * Resolves the {@code @xml/<name>} resource referenced by the TECH_DISCOVERED meta-data from the manifest
+	 * text. The manifest value is {@code "android.nfc.action.TECH_DISCOVERED"} (dots), and the meta-data's
+	 * {@code android:resource} may sit on a separate line from {@code android:name}, so the {@code [^>]*}
+	 * (matches newlines) bridges them. Returns {@code null} if no TECH_DISCOVERED meta-data references a
+	 * resource. Package-private for testing (65th audit dim).
+	 */
+	static String resolveTechListResourceName(String manifest) {
+		if (manifest == null) {
+			return null;
+		}
+		java.util.regex.Matcher md = Pattern.compile(
+				"TECH_DISCOVERED\"[^>]*android:resource=\"@xml/([^\"]+)\"").matcher(manifest);
+		return md.find() ? md.group(1) : null;
+	}
+
+	/**
+	 * Parses the {@code <tech>} class entries from a tech-list XML resource text. The {@code ([\w.]+)}
+	 * capture tolerates jadx's multi-line form {@code <tech>android.nfc.tech.Ndef\n</tech>} (DOTALL + trim).
+	 * Package-private for testing.
+	 */
+	static List<String> parseTechEntries(String techXml) {
+		List<String> techs = new ArrayList<>();
+		if (techXml == null) {
+			return techs;
+		}
+		java.util.regex.Matcher techM = Pattern.compile(
+				"<tech\\b[^>]*>\\s*([\\w.]+)\\s*</tech>", Pattern.DOTALL).matcher(techXml);
+		while (techM.find()) {
+			techs.add(techM.group(1).trim());
+		}
+		return techs;
 	}
 
 	@Override
