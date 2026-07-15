@@ -66,8 +66,15 @@ public class IntentScanCommand extends AbstractCommand {
 			Pattern.compile("PendingIntent\\.get(Activity|Activities|Broadcast|Service|ForegroundService)\\s*\\(");
 	// jadx may emit the named constant or the raw int. FLAG_IMMUTABLE = 0x04000000 = 67108864,
 	// FLAG_MUTABLE = 0x02000000 = 33554432.
-	private static final Pattern FLAG_IMMUTABLE = Pattern.compile("FLAG_IMMUTABLE|67108864");
-	private static final Pattern FLAG_MUTABLE = Pattern.compile("FLAG_MUTABLE|33554432");
+	// Package-private for testing (77th audit dim): both gates were bare Pattern.find() over the whole
+	// line, so a FLAG_IMMUTABLE/FLAG_MUTABLE token inside a STRING LITERAL on the same line as a
+	// PendingIntent.get*( call was matched. The immutable gate is a SUPPRESSION gate — a string literal
+	// like new Intent("com.example.FLAG_IMMUTABLE_action") on the same line as getActivity( made
+	// immutable=true → the real mutable/high finding was SWALLOWED (silent FN, verified vs probe+ctrl).
+	// The mutable gate is a detection gate — a string-literal FLAG_MUTABLE misclassified high→medium.
+	// Both now route through CodeScanUtil.sinkOutsideStringLiteral (CODE spans only).
+	static final Pattern FLAG_IMMUTABLE = Pattern.compile("FLAG_IMMUTABLE|67108864");
+	static final Pattern FLAG_MUTABLE = Pattern.compile("FLAG_MUTABLE|33554432");
 
 	private static final List<Rule> RULES = List.of(
 			new Rule("sendStickyBroadcast\\s*\\(|sendStickyOrderedBroadcast\\s*\\(", "sticky_broadcast", "medium",
@@ -123,10 +130,14 @@ public class IntentScanCommand extends AbstractCommand {
 				String line = lines[i];
 				int ln = i + 1;
 
-				// Stateful check first: PendingIntent mutability.
+				// Stateful check first: PendingIntent mutability. FLAG_IMMUTABLE/FLAG_MUTABLE matched OUTSIDE
+				// string literals (77th audit dim): the bare Pattern.find() matched a FLAG token inside a
+				// string-literal arg on the same line (e.g. new Intent("...FLAG_IMMUTABLE...") inline with
+				// getActivity(), verified vs real javac→d8→jadx), making immutable=true and SWALLOWING the real
+				// mutable/high finding (silent FN). sinkOutsideStringLiteral tests CODE spans only.
 				if (PENDING_INTENT_GET.matcher(line).find()) {
-					boolean immutable = FLAG_IMMUTABLE.matcher(line).find();
-					boolean mutable = FLAG_MUTABLE.matcher(line).find();
+					boolean immutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_IMMUTABLE);
+					boolean mutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_MUTABLE);
 					if (!immutable) {
 						mutablePendingIntents++;
 						if (mutable) {
