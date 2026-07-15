@@ -86,6 +86,18 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 	static final Pattern FLAG_SECURE_SET = Pattern.compile(
 			"setFlags\\s*\\([^)]*\\b8192\\b|addFlags\\s*\\(\\s*\\b8192\\b|FLAG_SECURE|flag_secure");
 	/**
+	 * The FLAG_SECURE bitmask (0x2000 = 8192). {@code FLAG_SECURE | FLAG_KEEP_SCREEN_ON} (8192 | 128) and
+	 * similar OR-combinations of {@code static final int} window flags are folded by javac into a SINGLE new
+	 * decimal (e.g. 8320) whose value has the FLAG_SECURE bit set but is neither 8192 nor the identifier —
+	 * so {@link #FLAG_SECURE_SET}'s {@code \b8192\b} arm AND the identifier arm BOTH miss it (60th audit
+	 * dim, same family as the 59th-dim PendingIntent OR-combo). A setFlags/addFlags call whose folded
+	 * literal has this bit set IS securing the window. Package-private for testing.
+	 */
+	static final long FLAG_SECURE_BIT = 0x2000L;
+	/** A setFlags/addFlags call — its argument literal is tested for the FLAG_SECURE bit. Package-private. */
+	static final Pattern WINDOW_FLAGS_CALL = Pattern.compile(
+			"(?:setFlags|addFlags)\\s*\\([^)]*\\)");
+	/**
 	 * {@code FLAG_SECURE} cleared after being set — {@code setFlags(0, …)} (mask-out) or
 	 * {@code clearFlags(8192)}. The {@code clearFlags(…FLAG_SECURE)} arm was dead code (the identifier
 	 * is folded to 8192); now matches {@code clearFlags(8192)}. The boolean-flag arms
@@ -214,7 +226,8 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 
 			// Class-level checks
 			boolean classHasSensitiveContent = SENSITIVE_CONTENT.matcher(code).find();
-			boolean classHasFlagSecure = FLAG_SECURE_SET.matcher(code).find();
+			boolean classHasFlagSecure = FLAG_SECURE_SET.matcher(code).find()
+					|| windowFlagsLiteralHasSecureBit(code);
 			boolean classHasOnStopDestroy = ON_STOP_DESTROY.matcher(code).find();
 			boolean classHasSensitiveView = SENSITIVE_VIEW.matcher(code).find();
 
@@ -288,6 +301,35 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 		data.put("hasMissingFlagSecure", hasMissingFlagSecure);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * True iff a {@code setFlags(...)}/ {@code addFlags(...)} call in {@code code} has a decimal/hex literal
+	 * argument with the {@link #FLAG_SECURE_BIT} set — i.e. a javac-folded OR-combination of window flags
+	 * that includes FLAG_SECURE (e.g. {@code setFlags(8320, 8320)} = FLAG_SECURE|FLAG_KEEP_SCREEN_ON). Covers
+	 * the folded-combo form the {@link #FLAG_SECURE_SET} {@code \b8192\b} arm misses (60th audit dim).
+	 * Package-private for testing.
+	 */
+	static boolean windowFlagsLiteralHasSecureBit(String code) {
+		if (code == null) {
+			return false;
+		}
+		java.util.regex.Matcher cm = WINDOW_FLAGS_CALL.matcher(code);
+		while (cm.find()) {
+			String call = cm.group();
+			java.util.regex.Matcher im = java.util.regex.Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b").matcher(call);
+			while (im.find()) {
+				try {
+					long v = Long.decode(im.group());
+					if ((v & FLAG_SECURE_BIT) != 0) {
+						return true;
+					}
+				} catch (NumberFormatException e) {
+					// skip
+				}
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String kind, String severity, String className, int line, String detail) {
