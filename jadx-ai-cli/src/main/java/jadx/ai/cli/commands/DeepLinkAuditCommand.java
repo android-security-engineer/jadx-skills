@@ -68,6 +68,7 @@ public class DeepLinkAuditCommand extends AbstractCommand {
 				addIfPresent(paths, attr(d, "android:path"));
 				addIfPresent(paths, attr(d, "android:pathPrefix"));
 				addIfPresent(paths, attr(d, "android:pathPattern"));
+				addIfPresent(paths, attr(d, "android:pathSuffix"));
 			}
 			if (schemes.isEmpty()) {
 				continue; // no data spec → not a deep link
@@ -140,7 +141,14 @@ public class DeepLinkAuditCommand extends AbstractCommand {
 		}
 	}
 
-	private static String attr(String attrs, String name) {
+	/**
+	 * Extracts a single attribute value from a decoded-XML attribute string. Uses {@link Pattern#quote}
+	 * on the full attribute name so {@code android:path} does NOT match {@code android:pathSuffix}
+	 * (the quote anchors the entire name before {@code \s*=\s*"} — {@code pathSuffix} after {@code android:path}
+	 * is not {@code =}/whitespace). Package-private for testing (66th audit dim — pathSuffix was never
+	 * extracted, a silent info FN on the deep-link inventory).
+	 */
+	static String attr(String attrs, String name) {
 		Matcher m = Pattern.compile(Pattern.quote(name) + "\\s*=\\s*\"([^\"]*)\"").matcher(attrs);
 		return m.find() ? m.group(1) : null;
 	}

@@ -89,6 +89,15 @@ public class DeeplinkScanCommand extends AbstractCommand {
 			Pattern.quote("android:pathPrefix") + "\\s*=\\s*\"([^\"]+)\"");
 	private static final Pattern ATTR_PATH_PATTERN = Pattern.compile(
 			Pattern.quote("android:pathPattern") + "\\s*=\\s*\"([^\"]+)\"");
+	/**
+	 * Extracts {@code android:pathSuffix} (a "URI ends with" matcher, e.g. {@code /v2}). The class javadoc
+	 * promises to surface pathSuffix but the old code never read it — a deep link declared ONLY via
+	 * pathSuffix had {@code path=null} (silent info FN on the surface inventory, 66th audit dim).
+	 * {@link Pattern#quote} anchors the full name so {@code android:path} does NOT match
+	 * {@code android:pathSuffix}. Package-private for testing.
+	 */
+	static final Pattern ATTR_PATH_SUFFIX = Pattern.compile(
+			Pattern.quote("android:pathSuffix") + "\\s*=\\s*\"([^\"]+)\"");
 	private static final Pattern ATTR_PATH = Pattern.compile(
 			Pattern.quote("android:path") + "\\s*=\\s*\"([^\"]+)\"");
 	/** <action android:name="android.intent.action.VIEW" /> — deep-link action. */
@@ -296,8 +305,15 @@ public class DeeplinkScanCommand extends AbstractCommand {
 				String host = attr(dataAttrs, ATTR_HOST);
 				String pathPrefix = attr(dataAttrs, ATTR_PATH_PREFIX);
 				String pathPattern = attr(dataAttrs, ATTR_PATH_PATTERN);
+				String pathSuffix = attr(dataAttrs, ATTR_PATH_SUFFIX);
 				String path = attr(dataAttrs, ATTR_PATH);
-				String pathStr = path != null ? path : (pathPrefix != null ? pathPrefix : pathPattern);
+				// pathStr is the single path-attribute inventory value (the most specific one present).
+				// Android's <data> may carry any of android:path / pathPrefix / pathPattern / pathSuffix;
+				// the class javadoc promises to surface all four. pathSuffix (a "URI ends with" matcher,
+				// e.g. "/v2") was never read — a deep link declared ONLY via pathSuffix had path=null
+				// (silent info FN on the surface inventory, 66th audit dim). Fallback chain prefers the
+				// exact path, then prefix, then pattern, then suffix.
+				String pathStr = resolvePath(path, pathPrefix, pathPattern, pathSuffix);
 				if (scheme != null) {
 					schemes.add(scheme);
 				}
@@ -313,9 +329,28 @@ public class DeeplinkScanCommand extends AbstractCommand {
 		}
 	}
 
-	private static String attr(String text, Pattern p) {
+	/** Package-private for testing the path-attribute extraction (66th audit dim). */
+	static String attr(String text, Pattern p) {
 		Matcher m = p.matcher(text);
 		return m.find() ? m.group(1) : null;
+	}
+
+	/**
+	 * Picks the single most-specific path attribute present on a {@code <data>} element, in priority order:
+	 * exact {@code path} → {@code pathPrefix} → {@code pathPattern} → {@code pathSuffix}. Returns {@code null}
+	 * if none are declared. Package-private for testing (66th audit dim — pathSuffix was the missing arm).
+	 */
+	static String resolvePath(String path, String pathPrefix, String pathPattern, String pathSuffix) {
+		if (path != null) {
+			return path;
+		}
+		if (pathPrefix != null) {
+			return pathPrefix;
+		}
+		if (pathPattern != null) {
+			return pathPattern;
+		}
+		return pathSuffix;
 	}
 
 	/**
