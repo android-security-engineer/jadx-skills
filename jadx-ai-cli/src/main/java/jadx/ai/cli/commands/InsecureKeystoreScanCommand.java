@@ -81,7 +81,8 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 	 */
 	static final Pattern KEY_PROTECTION_GUARD = Pattern.compile(
 			"KeyProtection\\.Builder|setBoundToSpecificSecureHardware|importKey\\s*\\([^)]*KeyProtection");
-	private static final Pattern INSECURE_ALGO = Pattern.compile(
+	/** Per-line insecure-algo arm. Package-private for testing (57th audit dimension). */
+	static final Pattern INSECURE_ALGO = Pattern.compile(
 			"AES/ECB|RSA/ECB/PKCS1Padding|DES|DESede|Blowfish|RC4|"
 					+ "KeyPairGenerator\\.getInstance\\s*\\(\\s*\"DSA\"|"
 					+ "KeyGenerator\\.getInstance\\s*\\(\\s*\"DES\"|"
@@ -109,7 +110,8 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 	/** Weak-algo substrings checked (uppercased) against the resolved field literal. Package-private for testing. */
 	static final java.util.List<String> INSECURE_ALGO_SUBSTRINGS = java.util.Collections.unmodifiableList(
 			java.util.Arrays.asList("SHA1", "MD5", "DSA", "DES", "BLOWFISH", "RC4", "AES/ECB", "RSA/ECB/PKCS1"));
-	private static final Pattern HARDCODED_PASSWORD = Pattern.compile(
+	/** Per-line hardcoded-keystore-password arm. Package-private for testing (57th audit dimension). */
+	static final Pattern HARDCODED_PASSWORD = Pattern.compile(
 			"load\\s*\\([^,]+,\\s*\"[^\"]+\"|load\\s*\\([^,]+,\\s*\\w+\\s*\\.toCharArray");
 
 	@Override
@@ -144,9 +146,19 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 			}
 
 			boolean reportedNoAuth = false;
-			boolean reportedInsecureAlgo = false;
-			boolean reportedHardcodedPassword = false;
+			// insecure_key_algorithm / keystore_credential have NO per-line ONE/class gate (57th audit dim):
+			// they are DATA-VALUE/INSTANCE kinds — a class can have MULTIPLE independent weak-algo
+			// getInstance("DES"/"AES/ECB"/...) calls AND multiple KeyStore.load(..., "hardcoded".toCharArray())
+			// calls on different lines (different key generations / different keystores), each an independent
+			// weak-key / leaked-credential instance needing its own fix. The old `reportedInsecureAlgo` /
+			// `reportedHardcodedPassword` flags reported only the FIRST and SILENTLY DROPPED the rest
+			// (verified vs real javac→d8→jadx: a class with two getInstance("DES"/"DESede") lines reported
+			// only the first; a class with two load(..., "hardcodedN") lines reported only the first). Same
+			// family as the 53rd–56th-dim per-line fixes. `reportedFieldIndirectAlgo` is kept ONLY for the
+			// field-indirect fallback below (line 0, ONE/class — it is a different form, mutually exclusive
+			// with the per-line literal arm: getInstance arg is either a literal or a field ref, never both).
 			boolean reportedExtractable = false;
+			boolean reportedFieldIndirectAlgo = false;
 
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
@@ -172,23 +184,23 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 					continue;
 				}
 
-				// Insecure algorithm in KeyStore context
-				if (!reportedInsecureAlgo && INSECURE_ALGO.matcher(line).find()) {
+				// Insecure algorithm in KeyStore context. PER-LINE (57th dim): every weak-algo getInstance
+				// line reports its own finding — multiple weak key generations in one class are independent.
+				if (INSECURE_ALGO.matcher(line).find()) {
 					findings.add(finding("insecure_key_algorithm", "high", fullName, i + 1,
 							"Insecure algorithm used in KeyStore context — ECB mode, PKCS1 padding, "
 									+ "DES, or weak hash; use GCM/CBC for AES, OAEP for RSA, SHA-256+ for hashing"));
 					highSeverityCount++;
-					reportedInsecureAlgo = true;
 					continue;
 				}
 
-				// KeyStore with hardcoded password
-				if (!reportedHardcodedPassword && HARDCODED_PASSWORD.matcher(line).find()) {
+				// KeyStore with hardcoded password. PER-LINE (57th dim): every load(..., hardcoded) line
+				// reports its own finding — multiple keystores with leaked credentials are independent.
+				if (HARDCODED_PASSWORD.matcher(line).find()) {
 					findings.add(finding("keystore_credential", "medium", fullName, i + 1,
 							"KeyStore.load() with apparent hardcoded password — the keystore credential "
 									+ "can be extracted from the APK; use user-provided credentials or "
 									+ "Android Keystore which does not require a password"));
-					reportedHardcodedPassword = true;
 				}
 			}
 
@@ -204,8 +216,11 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 			// full-word match) OR a substring AES/ECB / RSA/ECB/PKCS1 (mode/padding forms). The
 			// name-binding means a class whose getInstance arg is a safe algo but which has an UNRELATED
 			// weak-algo literal does NOT fire — the literal must be the very value passed to getInstance.
-			// ONE/class. lineNumber 0 (class-scope).
-			if (!reportedInsecureAlgo && findings.size() < limit) {
+			// ONE/class. lineNumber 0 (class-scope). Uses `reportedFieldIndirectAlgo` (independent from the
+			// per-line INSECURE_ALGO arm, which is now per-line — 57th dim). The two arms are mutually
+			// exclusive: getInstance arg is either an inline literal (per-line arm) or a field ref (this arm),
+			// never both, so a class cannot double-report the same weak algo.
+			if (!reportedFieldIndirectAlgo && findings.size() < limit) {
 				java.util.regex.Matcher am = INSECURE_ALGO_ARG.matcher(code);
 				while (am.find()) {
 					String argName = am.group(1);
@@ -229,7 +244,7 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 											+ "\" literal) — ECB mode, PKCS1 padding, DES, or weak hash; use "
 											+ "GCM/CBC for AES, OAEP for RSA, SHA-256+ for hashing"));
 							highSeverityCount++;
-							reportedInsecureAlgo = true;
+							reportedFieldIndirectAlgo = true;
 							break; // ONE/class for the field-indirect insecure-algo arm
 						}
 					}
