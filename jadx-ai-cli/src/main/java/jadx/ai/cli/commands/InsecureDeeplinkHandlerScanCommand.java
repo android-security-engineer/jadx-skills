@@ -25,22 +25,24 @@ import jadx.api.JavaClass;
  * attack surface inventory — scheme/host/path extraction from manifest) —
  * this scanner focuses on <b>how deep-link data is used inside handlers</b>.
  *
- * <p>Categories (first-match-wins per line, ONE/class per kind):
+ * <p>Categories (PER-LINE for the 5 sink kinds — ONE/class only for {@code deeplink_handler}):
  * <ul>
  *   <li>{@code deeplink_path_traversal} — URI/URL path used in file operations
- *       (openFile, FileInputStream, File constructor) — path traversal</li>
+ *       (openFile, FileInputStream, File constructor) — path traversal. Per-line: a handler can have
+ *       multiple independent file sinks (55th audit dim).</li>
  *   <li>{@code deeplink_sql_injection} — URI query parameter used in raw SQL —
- *       SQL injection via deep-link parameters</li>
+ *       SQL injection via deep-link parameters. Per-line: multiple query points.</li>
  *   <li>{@code deeplink_webview_load} — URI/URL from deep-link loaded in WebView
- *       — XSS or phishing via crafted URL</li>
+ *       — XSS or phishing via crafted URL. Per-line: multiple loadUrl points.</li>
  *   <li>{@code deeplink_class_loading} — URI parameter used for Class.forName or
- *       Fragment.instantiate — code injection</li>
+ *       Fragment.instantiate — code injection. Per-line: multiple class-load points.</li>
  *   <li>{@code deeplink_auth_decision} — URI parameter used for auth decision —
  *       privilege escalation via deep-link parameters; detected across lines
  *       (class-scope deep-link source on one line flows into an auth-decision
- *       sink on another), because jadx puts the keyword on the decision line</li>
+ *       sink on another), because jadx puts the keyword on the decision line.
+ *       Per-line: multiple escalation points.</li>
  *   <li>{@code deeplink_handler} — getIntent().getData()/getAction() in Activity —
- *       inventory of deep-link handlers</li>
+ *       inventory of deep-link handlers. ONE/class (config/inventory kind).</li>
  * </ul>
  *
  * Returns {@code {findings:[{kind,severity,className,lineNumber,detail}], count,
@@ -248,76 +250,79 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 			boolean classHasDeepLinkSource = DEEPLINK_SOURCE.matcher(code).find();
 			boolean classGuardsPath = DEEPLINK_CANONICAL_GUARD.matcher(code).find();
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. The 5 sink kinds (deeplink_path_traversal / _auth_decision /
+			// _sql_injection / _webview_load / _class_loading) are DATA-VALUE/INSTANCE kinds (55th audit
+			// dim): a handler class can have MULTIPLE independent sinks of the SAME kind on different lines
+			// (different methods / URI parameters / WebViews), each an independent injection/escalation point
+			// needing its own fix. The old ONE/class gates (`reportedPathTraversal`, `reportedAuthDecision`,
+			// `reportedKinds.contains(...)`) reported only the FIRST of each kind and SILENTLY DROPPED the rest
+			// (verified vs real javac→d8→jadx: DlMulti with two `loadUrl(getQueryParameter(...))` lines on
+			// different methods reported only the first; the second XSS/phishing sink was dropped). Same family
+			// as the 53rd/54th-dim per-line fixes. Only `deeplink_handler` (info inventory) stays ONE/class —
+			// it is a class-level config kind, reported once per class via `reportedKinds`.
 			TreeSet<String> reportedKinds = new TreeSet<>();
-			boolean reportedPathTraversal = false;
-			boolean reportedAuthDecision = false;
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				// Class-scoped deeplink_path_traversal: first FILE_SINK line of a class that takes a
-				// deep-link URI and does not canonicalize. Covers both the same-line and the cross-line
-				// (Uri data = getIntent().getData(); ... new File(data.getPath())) forms.
-				if (!reportedPathTraversal
-						&& deeplinkPathTraversalSignal(classHasDeepLinkSource, classGuardsPath, line)) {
+				// Class-scoped deeplink_path_traversal: a FILE_SINK line of a class that takes a deep-link
+				// URI and does not canonicalize. PER-LINE (55th dim): every sink line reports its own
+				// finding — multiple file sinks in one class are independent traversal points. Covers both
+				// the same-line and the cross-line (Uri data = getIntent().getData(); ... new File(...))
+				// forms. `continue` so a sink line that already fired high does NOT also fire the low
+				// deeplink_handler on the same line (same-line cross-kind dedup).
+				if (deeplinkPathTraversalSignal(classHasDeepLinkSource, classGuardsPath, line)) {
 					findings.add(finding("deeplink_path_traversal", "high", fullName, i + 1,
 							"Deep-link URI used in file operations — path traversal via crafted "
 									+ "URL path (e.g. myapp://host/../../../data); validate and "
 									+ "canonicalize paths before file access"));
-					reportedPathTraversal = true;
 					reportedKinds.add("deeplink_path_traversal");
 					highSeverityCount++;
 					hasPathTraversal = true;
 					continue;
 				}
 
-				// Class-scoped deeplink_auth_decision: first AUTH_DECISION_SINK line of a class that
-				// takes a deep-link URI. Checked BEFORE the sink block (43rd audit dim): jadx keeps an
-				// inline sink+auth-decision expression on ONE line (verified vs real javac→d8→jadx:
+				// Class-scoped deeplink_auth_decision: an AUTH_DECISION_SINK line of a class that takes a
+				// deep-link URI. Checked BEFORE the sink block (43rd audit dim): jadx keeps an inline
+				// sink+auth-decision expression on ONE line (verified vs real javac→d8→jadx:
 				// `new WebView(this).loadUrl(this.role.equals("admin") ? a : b)` — loadUrl + role.equals
 				// co-resident). The old sink block's trailing `continue` let the sink kind preempt the
 				// auth-decision on that same line — a silent HIGH FN (privilege escalation). Auth-decision
 				// and the sink (sql/webview/class-load) are orthogonal axes (escalation vs
-				// injection/XSS), so both must fire on a co-resident line. Reported here with its own
-				// `reportedAuthDecision` dedup; NO `continue` so the sink block below still runs on the
-				// same line and reports the sink kind.
-				if (!reportedAuthDecision
-						&& deeplinkAuthDecisionSignal(classHasDeepLinkSource, line)) {
+				// injection/XSS), so both must fire on a co-resident line. PER-LINE (55th dim): every
+				// auth-decision sink line reports its own finding; NO `continue` so the sink block below
+				// still runs on the same line and reports the sink kind (orthogonal-axis co-fire).
+				if (deeplinkAuthDecisionSignal(classHasDeepLinkSource, line)) {
 					findings.add(finding("deeplink_auth_decision", "high", fullName, i + 1,
 							"Deep-link parameter used for auth decision — privilege escalation "
 									+ "via crafted URL parameters; never trust URL data for auth, "
 									+ "verify against server-side state"));
-					reportedAuthDecision = true;
-					reportedKinds.add("deeplink_auth_decision");
 					highSeverityCount++;
 				}
 
-				// Class-scoped deeplink sinks (sql / webview / class-load): the first matching sink
-				// line of a class that takes a deep-link URI. Covers both the same-line (method-chain)
-				// and the cross-line (Uri u = getData(); webView.loadUrl(u.toString())) forms.
+				// Class-scoped deeplink sinks (sql / webview / class-load): a matching sink line of a class
+				// that takes a deep-link URI. PER-LINE (55th dim): every sink line reports its own finding —
+				// multiple sinks of the SAME kind in one class are independent. Within a single line the
+				// sql/webview/class-load arms are mutually exclusive (a line typically calls one sink), so
+				// the if/else-if chain reports at most one sink kind per line. Covers both the same-line
+				// (method-chain) and the cross-line (Uri u = getData(); webView.loadUrl(u.toString())) forms.
+				// `continue` so a sink line does NOT also fire the low deeplink_handler.
 				if (deeplinkSinkSignal(classHasDeepLinkSource, line)) {
-					if (!reportedKinds.contains("deeplink_sql_injection")
-							&& SQL_SINK.matcher(line).find()) {
+					if (SQL_SINK.matcher(line).find()) {
 						findings.add(finding("deeplink_sql_injection", "high", fullName, i + 1,
 								"Deep-link parameter used in SQL — SQL injection via crafted URL "
 										+ "parameters; use parameterized queries (selectionArgs)"));
-						reportedKinds.add("deeplink_sql_injection");
 						highSeverityCount++;
 						hasSqlInjection = true;
-					} else if (!reportedKinds.contains("deeplink_webview_load")
-							&& WEBVIEW_SINK.matcher(line).find()) {
+					} else if (WEBVIEW_SINK.matcher(line).find()) {
 						findings.add(finding("deeplink_webview_load", "high", fullName, i + 1,
 								"Deep-link URL loaded in WebView — XSS/phishing via crafted URL; "
 										+ "validate URL against whitelist before loading"));
-						reportedKinds.add("deeplink_webview_load");
 						highSeverityCount++;
-					} else if (!reportedKinds.contains("deeplink_class_loading")
-							&& CLASS_LOAD_SINK.matcher(line).find()) {
+					} else if (CLASS_LOAD_SINK.matcher(line).find()) {
 						findings.add(finding("deeplink_class_loading", "high", fullName, i + 1,
 								"Deep-link parameter used for class loading — code injection via "
 										+ "crafted URL parameter; validate class name against whitelist"));
-						reportedKinds.add("deeplink_class_loading");
 						highSeverityCount++;
 					}
 					continue;
