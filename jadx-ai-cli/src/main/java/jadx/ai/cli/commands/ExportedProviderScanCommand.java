@@ -164,7 +164,16 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 			boolean classHasUriSource = URI_SOURCE.matcher(code).find();
 
 			String[] lines = code.split("\n", -1);
-			boolean reportedPathTraversal = false;
+			// NO ONE/class `reportedPathTraversal` gate — provider_path_traversal is a DATA-VALUE/INSTANCE kind
+			// (56th audit dim): a ContentProvider can have MULTIPLE independent openFile/openAssetFile sinks
+			// on different lines (e.g. an openFile(Uri) override AND an openAssetFile(Uri,String) override, each
+			// building a File from a different URI segment), each an independent IPC-reachable arbitrary
+			// file read/write sink needing its own fix. The old gate reported only the FIRST and SILENTLY
+			// DROPPED the rest (verified vs real javac→d8→jadx: a provider with two new File(uriSegment) lines
+			// reported only the first; the second fell through to provider_uri_trusted/info, losing the high
+			// finding). Same family as the 53rd/54th/55th-dim per-line fixes. The provider_path_traversal
+			// `continue` is retained so a sink line that already fires high does NOT also fire the lower
+			// provider_uri_trusted/info on the same line (same-line cross-kind dedup).
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				int ln = i + 1;
@@ -181,12 +190,12 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 					highSeverityCount++;
 					continue;
 				}
-				if (!reportedPathTraversal
-						&& providerPathTraversalSignal(classHasOpenFile, classHasUriSource, classGuardsPath, line)) {
+				// PER-LINE (56th dim): every openFile/assetFile File-sink line reports its own
+				// provider_path_traversal — multiple sinks in one provider are independent.
+				if (providerPathTraversalSignal(classHasOpenFile, classHasUriSource, classGuardsPath, line)) {
 					findings.add(finding(fullName, ln, "provider_path_traversal", "high",
 							"openFile/openAssetFile maps a URI segment to a File with no canonical-path guard — IPC-reachable arbitrary file read/write via ../ in the content:// path. Canonicalise and confine to an allowed root"));
 					highSeverityCount++;
-					reportedPathTraversal = true;
 					continue;
 				}
 				if (GRANT.matcher(line).find()) {
