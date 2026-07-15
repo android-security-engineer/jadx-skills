@@ -74,6 +74,26 @@ public class AccessibilityScanCommand extends AbstractCommand {
 	}
 
 	/**
+	 * The {@code window_content_capability} rule regex, extracted as a Pattern so {@code execute} can also
+	 * track whether the per-line arm already fired (for the class-scope folded-combo supplement below).
+	 * Package-private for testing.
+	 */
+	static final Pattern WINDOW_CONTENT_CAP = Pattern.compile(
+			"canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS"
+					+ "|\\.flags\\s*\\|=\\s*64\\b|\\.flags\\s*=\\s*[^;]*\\b64\\b");
+	/**
+	 * The FLAG_RETRIEVE_INTERACTIVE_WINDOWS bitmask (0x40 = 64). {@code DEFAULT | FLAG_RETRIEVE_INTERACTIVE_WINDOWS}
+	 * (1 | 64) and similar OR-combinations of {@code static final int} accessibility flags are folded by javac
+	 * into a SINGLE new decimal (e.g. {@code 65}) whose value has the 0x40 bit set but is neither 64 nor the
+	 * identifier — so {@link #WINDOW_CONTENT_CAP}'s {@code \b64\b} arm AND the identifier arm BOTH miss it
+	 * (61st audit dim, same family as the 59th/60th-dim OR-combos). An {@code info.flags = <literal>}
+	 * assignment whose folded value has this bit set IS requesting window-content retrieval. Package-private.
+	 */
+	static final long FLAG_RETRIEVE_BIT = 0x40L;
+	/** An {@code info.flags = <literal>} assignment — the literal is tested for the FLAG_RETRIEVE bit. */
+	static final Pattern FLAGS_ASSIGN = Pattern.compile("\\.flags\\s*=\\s*[^;]+");
+
+	/**
 	 * Read-primitive rules (screen scraping / keylogging / window-content capability). These are a
 	 * <em>different threat axis</em> from the write primitives below: a banking trojan's signature
 	 * shape is to read a node AND then act on it. jadx collapses the read-then-act chain onto a
@@ -90,14 +110,14 @@ public class AccessibilityScanCommand extends AbstractCommand {
 					"Handles TYPE_VIEW_TEXT_CHANGED (=16) — captures keystrokes / field edits across apps via "
 							+ "the accessibility event stream. The constant is a `static final int` folded to 16 "
 							+ "by javac/d8, so jadx emits `getEventType() == 16` / `case 16:`"),
-			new Rule("canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS"
-						+ "|\\.flags\\s*\\|=\\s*64\\b|\\.flags\\s*=\\s*[^;]*\\b64\\b",
-					"window_content_capability", "info",
+			new Rule(WINDOW_CONTENT_CAP.pattern(), "window_content_capability", "info",
 					"Requests window-content retrieval capability (canRetrieveWindowContent / flagRetrieveInteractiveWindows) — broad read access to other apps' UI. "
 							+ "FLAG_RETRIEVE_INTERACTIVE_WINDOWS is a `static final int` (=64, 0x40) that javac/d8 folds to the "
 							+ "decimal literal `64`, so jadx emits `info.flags |= 64` and the identifier never appears — the "
 							+ "folded-form arms (flags |= 64 / flags = ...64) cover the programmatic-set path (52nd audit dim, "
-							+ "same family as the batch-31 FLAG_SECURE/FLAG_IMMUTABLE folds; verified vs real javac→d8→jadx)"));
+							+ "same family as the batch-31 FLAG_SECURE/FLAG_IMMUTABLE folds; verified vs real javac/d8/jadx). "
+							+ "A folded OR-combo (e.g. DEFAULT|FLAG_RETRIEVE -> flags=65) is covered by the class-scope "
+							+ "bit-test supplement in execute (61st audit dim)"));
 
 	/**
 	 * Write-primitive rules (UI automation / node actions). Orthogonal to the read axis above, so
@@ -157,6 +177,31 @@ public class AccessibilityScanCommand extends AbstractCommand {
 					matchFirst(WRITE_RULES, line, lineNo, fullName, findings);
 				}
 			}
+
+			// Class-scope folded-combo supplement (61st audit dim, same family as the 59th/60th-dim
+			// OR-combos): javac folds DEFAULT|FLAG_RETRIEVE_INTERACTIVE_WINDOWS (1|64) and similar
+			// OR-combinations of static final int accessibility flags into a SINGLE new decimal (e.g.
+			// 65) whose value has the 0x40 bit set but is neither 64 nor the identifier — so the
+			// per-line WINDOW_CONTENT_CAP arms (|= 64 / = ...64 / identifier) ALL miss it (silent info
+			// FN). If no per-line window_content_capability fired for this class but a flags=<literal>
+			// assignment whose folded value has the 0x40 bit set IS present, surface it as an info
+			// finding at line 0 so the capability is not silently missed.
+			if (findings.size() < limit && flagsAssignmentHasRetrieveBit(code)) {
+				boolean perLineReportedCap = false;
+				for (Map<String, Object> f : findings) {
+					if ("window_content_capability".equals(f.get("kind")) && fullName.equals(f.get("className"))) {
+						perLineReportedCap = true;
+						break;
+					}
+				}
+				if (!perLineReportedCap) {
+					findings.add(finding(fullName, 0, "window_content_capability", "info",
+							"Requests window-content retrieval capability (info.flags = <folded OR-combo>, e.g. "
+									+ "DEFAULT|FLAG_RETRIEVE_INTERACTIVE_WINDOWS -> 65) — the folded combined value has the "
+									+ "FLAG_RETRIEVE bit (0x40) set, requesting broad read access to other apps' UI. "
+									+ "(61st audit dim; the per-line arms miss the combined decimal.)"));
+				}
+			}
 		}
 		// Summaries are derived from the collected findings so they reflect BOTH axes even when a
 		// read+write share a single line (the old first-match-wins loop dropped the write side).
@@ -197,6 +242,36 @@ public class AccessibilityScanCommand extends AbstractCommand {
 			findings.add(finding(fullName, lineNo, r.kind, r.severity, r.detail));
 			return;
 		}
+	}
+
+	/**
+	 * True iff an {@code info.flags = <literal>} assignment in {@code code} has a decimal/hex literal
+	 * whose value has the {@link #FLAG_RETRIEVE_BIT} (0x40) set — i.e. a javac-folded OR-combination of
+	 * accessibility flags that includes FLAG_RETRIEVE_INTERACTIVE_WINDOWS (e.g. {@code flags = 65} =
+	 * {@code DEFAULT|FLAG_RETRIEVE_INTERACTIVE_WINDOWS}). Covers the folded-combo form the per-line
+	 * {@link #WINDOW_CONTENT_CAP} arms miss (61st audit dim). Mirrors the 59th/60th-dim bit-test pattern.
+	 * Package-private for testing.
+	 */
+	static boolean flagsAssignmentHasRetrieveBit(String code) {
+		if (code == null) {
+			return false;
+		}
+		java.util.regex.Matcher am = FLAGS_ASSIGN.matcher(code);
+		while (am.find()) {
+			String assign = am.group();
+			java.util.regex.Matcher im = java.util.regex.Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b").matcher(assign);
+			while (im.find()) {
+				try {
+					long v = Long.decode(im.group());
+					if ((v & FLAG_RETRIEVE_BIT) != 0) {
+						return true;
+					}
+				} catch (NumberFormatException e) {
+					// skip
+				}
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String cls, int line, String kind, String severity, String detail) {
