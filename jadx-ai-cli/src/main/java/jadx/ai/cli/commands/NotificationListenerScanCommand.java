@@ -71,13 +71,28 @@ public class NotificationListenerScanCommand extends AbstractCommand {
 		}
 	}
 
+	/**
+	 * The notification-body-extraction regex. The identifier arms ({@code EXTRA_TEXT} etc.) match
+	 * source-form code; the literal arms match jadx's folded form — {@code Notification.EXTRA_*} are
+	 * compile-time String constants whose values DROP the {@code EXTRA_} prefix and fold to {@code "android.text"},
+	 * {@code "android.title"}, {@code "android.bigText"}, {@code "android.subText"}, {@code "android.textLines"}.
+	 * So {@code extras.getCharSequence(Notification.EXTRA_SUB_TEXT)} decompiles to
+	 * {@code extras.getCharSequence("android.subText")} and the {@code EXTRA_SUB_TEXT} identifier never appears —
+	 * WITHOUT the {@code "android\\.subText"} arm that line was a silent FN (the OTP/2FA exfiltration step on the
+	 * subText field went unreported, 67th audit dim). {@code "android\\.textLines"} is added explicitly too
+	 * (it was only covered by a fragile {@code "android\\.text"} prefix-substring match). Package-private for testing.
+	 */
+	static final String TEXT_EXTRACT_REGEX =
+			"EXTRA_TEXT|EXTRA_TITLE|EXTRA_BIG_TEXT|EXTRA_TEXT_LINES|EXTRA_SUB_TEXT|"
+					+ "\"android\\.text\"|\"android\\.title\"|\"android\\.bigText\"|"
+					+ "\"android\\.subText\"|\"android\\.textLines\"";
+
 	/** High-severity first so the first matching rule on a line wins. */
 	private static final List<Rule> RULES = List.of(
 			new Rule("onNotificationPosted\\s*\\(|getActiveNotifications\\s*\\(",
 					"notification_read", "high",
 					"Reads notifications from all apps (onNotificationPosted / getActiveNotifications) — the OTP/2FA theft primitive; can capture one-time codes the bank posts as notifications without holding READ_SMS"),
-			new Rule("EXTRA_TEXT|EXTRA_TITLE|EXTRA_BIG_TEXT|EXTRA_TEXT_LINES|EXTRA_SUB_TEXT|"
-					+ "\"android\\.text\"|\"android\\.title\"|\"android\\.bigText\"",
+			new Rule(TEXT_EXTRACT_REGEX,
 					"notification_text_extract", "high",
 					"Extracts notification body/title (EXTRA_TEXT / \"android.text\") — pulls the message content, the OTP/2FA exfiltration step"),
 			new Rule("(?i)\\b(otp|one[-_ ]?time[-_ ]?(code|password)|verification[-_ ]?code|2fa|two[-_ ]?factor|auth[-_ ]?code|passcode)\\b",
