@@ -66,6 +66,15 @@ public class SerializationScanCommand extends AbstractCommand {
 					+ "getSerializableArrayListExtra\\s*\\(");
 
 	/**
+	 * ObjectInputStream deserialization sink — {@code .readObject(} / {@code .readUnshared(}. Package-private
+	 * for testing (70th audit dim): this is the canonical string-literal-FP probe — a class with a note
+	 * string {@code "Avoid ObjectInputStream.readObject() on untrusted input"} and NO real call FP'd
+	 * {@code java_deserialization}/high before the sink was routed through
+	 * {@link jadx.ai.cli.util.CodeScanUtil#sinkOutsideStringLiteral}.
+	 */
+	static final Pattern READ_OBJECT_SINK = Pattern.compile("\\.readObject\\s*\\(|\\.readUnshared\\s*\\(");
+
+	/**
 	 * Gson {@code RuntimeTypeAdapterFactory} — runtime type-polymorphic deserialization where the type
 	 * discriminator is an attacker-controlled JSON field, the Gson equivalent of Jackson default
 	 * typing. Package-private for testing.
@@ -78,37 +87,64 @@ public class SerializationScanCommand extends AbstractCommand {
 		final String kind;
 		final String severity;
 		final String detail;
+		/** True if this rule matches a CODE-sink token (e.g. {@code .readObject(}) that must NOT fire inside
+		 *  a string literal — routed through {@link jadx.ai.cli.util.CodeScanUtil#sinkOutsideStringLiteral}.
+		 *  False (default) for class-name / annotation / value-keyed rules (e.g. {@code XMLDecoder},
+		 *  {@code @JsonTypeInfo}) that may legitimately appear in prose and are lower-FP-risk. */
+		final boolean codeSink;
 
 		Rule(Pattern pattern, String kind, String severity, String detail) {
+			this(pattern, kind, severity, detail, false);
+		}
+
+		Rule(Pattern pattern, String kind, String severity, String detail, boolean codeSink) {
 			this.pattern = pattern;
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
+			this.codeSink = codeSink;
+		}
+
+		/** True if this rule matches {@code line}. Code-sink rules skip matches inside string literals. */
+		boolean matches(String line) {
+			return codeSink
+					? jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern)
+					: pattern.matcher(line).find();
 		}
 	}
 
 	private static final List<Rule> RULES = List.of(
-			new Rule(Pattern.compile("\\.readObject\\s*\\(|\\.readUnshared\\s*\\("),
+		// codeSink=true rules match a CODE-sink token (.readObject( etc.) and route through
+		// CodeScanUtil.sinkOutsideStringLiteral via Rule.matches — a string literal like
+		// "Avoid ObjectInputStream.readObject() on untrusted input" (a note/doc string, NO real call)
+		// would otherwise FP java_deserialization/high (verified vs real javac→d8→jadx). Class-name /
+		// annotation / value-keyed rules (XMLDecoder, @JsonTypeInfo, RuntimeTypeAdapterFactory) stay
+		// plain .find() — they name a TYPE, not a call sink, and may legitimately appear in prose.
+			new Rule(READ_OBJECT_SINK,
 					"java_deserialization", "high",
-					"ObjectInputStream.readObject/readUnshared — Java object deserialization; if the stream is attacker-controlled this is a gadget-chain RCE entry point"),
+					"ObjectInputStream.readObject/readUnshared — Java object deserialization; if the stream is attacker-controlled this is a gadget-chain RCE entry point",
+					true),
 			new Rule(Pattern.compile("XMLDecoder"),
 					"xmldecoder", "high",
 					"java.beans.XMLDecoder deserialization — executes arbitrary method calls from the XML; never use on untrusted input"),
 			new Rule(Pattern.compile("enableDefaultTyping\\s*\\(|activateDefaultTyping\\s*\\("),
 					"jackson_default_typing", "high",
-					"Jackson polymorphic default typing — a well-known deserialization gadget surface; restrict with a PolymorphicTypeValidator or remove"),
+					"Jackson polymorphic default typing — a well-known deserialization gadget surface; restrict with a PolymorphicTypeValidator or remove",
+					true),
 			new Rule(GSON_RUNTIME_TYPE,
 					"gson_runtime_type_adapter", "high",
 					"Gson RuntimeTypeAdapterFactory / @JsonSubtypes — runtime type-polymorphic deserialization where the type discriminator is attacker-controlled; restrict the registered subtypes to a safe closed set"),
 			new Rule(IPC_OBJECT_SOURCE,
 					"untrusted_ipc_object", "medium",
-					"Serializable/Parcelable read from an Intent — a malicious app can forge this object; validate type and contents before use"),
+					"Serializable/Parcelable read from an Intent — a malicious app can forge this object; validate type and contents before use",
+					true),
 			new Rule(Pattern.compile("@JsonTypeInfo"),
 					"jackson_polymorphic_annotation", "medium",
 					"@JsonTypeInfo polymorphic typing — ensure the type set is restricted to a safe allowlist"),
 			new Rule(Pattern.compile("newSAXParser\\s*\\(|newDocumentBuilder\\s*\\(|createXMLReader\\s*\\(|SAXParserFactory\\.newInstance|DocumentBuilderFactory\\.newInstance"),
 					"xml_parser", "info",
-					"XML parser created — verify DOCTYPE/external entities are disabled (setFeature disallow-doctype-decl) to prevent XXE"));
+					"XML parser created — verify DOCTYPE/external entities are disabled (setFeature disallow-doctype-decl) to prevent XXE",
+					true));
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -146,7 +182,7 @@ public class SerializationScanCommand extends AbstractCommand {
 				String line = lines[i];
 				int ln = i + 1;
 				for (Rule r : RULES) {
-					if (r.pattern.matcher(line).find()) {
+					if (r.matches(line)) {
 						findings.add(finding(fullName, ln, r.kind, r.severity, r.detail));
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
