@@ -360,6 +360,75 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 						}
 					}
 				}
+				// Field-indirect transformation classifier (46th audit dim): the sibling of the CBC
+				// no_iv fallback above — same jadx field-ref form (Cipher.getInstance(NAME) where NAME is a
+				// `static final String` constant; jadx keeps the ref on the call line, the transformation
+				// literal stays on the field line), but for the ECB_MODE / RSA_NO_OAEP / IMPLICIT_ECB /
+				// CUSTOM_CIPHER per-line arms (which each need the transformation literal on the getInstance
+				// line). Verified vs real javac→d8→jadx: Cipher.getInstance(RSA_ALGO) where
+				// RSA_ALGO="RSA/ECB/PKCS1Padding" reported ecb_mode on the FIELD line (bare-substring /ECB/
+				// arm) but SILENTLY DROPPED rsa_without_oaep (RSA_NO_OAEP arm needs the literal on the call
+				// line) — a silent HIGH FN (textbook RSA / PKCS1 v1.5 Bleichenbacher-prone via an
+				// externalized constant). Recovered by reusing the NO_IV_INSTANCE_ARG capture (same
+				// `Cipher.getInstance(arg)`), resolving arg to its field literal, and classifying: RSA without
+				// OAEP → rsa_without_oaep; /ECB/ → ecb_mode; bare block-cipher algo (no /) → implicit_ecb_mode;
+				// other X/Y/Z → custom_cipher. Modes are mutually exclusive (a transformation has ONE mode),
+				// so at most one kind fires per resolved literal. CBC is left to the no_iv fallback above
+				// (reportedKinds gate). OAEP in the literal suppresses RSA. Name-binding means an UNRELATED
+				// weak transformation literal does NOT fire — the literal must be the very value passed to
+				// getInstance. ONE/class per kind. lineNumber 0 (class-scope).
+				if (findings.size() < limit) {
+					java.util.regex.Matcher tm = NO_IV_INSTANCE_ARG.matcher(code);
+					while (tm.find()) {
+						String argName = tm.group(1);
+						java.util.regex.Pattern argAlgoLiteral = java.util.regex.Pattern.compile(
+								"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"([^\"]+)\"");
+						java.util.regex.Matcher lm = argAlgoLiteral.matcher(code);
+						if (lm.find()) {
+							String algo = lm.group(1);
+							String upper = algo.toUpperCase(java.util.Locale.ROOT);
+							// RSA without OAEP (textbook / PKCS1 v1.5) — Bleichenbacher-prone.
+							if (upper.startsWith("RSA") && !upper.contains("OAEP")
+									&& !reportedKinds.contains("rsa_without_oaep")) {
+								findings.add(finding("rsa_without_oaep", "high", fullName, 0,
+										"RSA without OAEP (field-indirect form — the constant passed to "
+												+ "Cipher.getInstance() is a \"" + algo + "\" literal) — PKCS#1 v1.5 "
+												+ "padding is vulnerable to Bleichenbacher/padding-oracle; use OAEP"));
+								reportedKinds.add("rsa_without_oaep");
+								highSeverityCount++;
+							} else if (upper.contains("/ECB/") && !upper.startsWith("RSA")
+									&& !reportedKinds.contains("ecb_mode")) {
+								findings.add(finding("ecb_mode", "high", fullName, 0,
+										"ECB mode is not semantically secure (field-indirect form — the constant "
+												+ "passed to Cipher.getInstance() is a \"" + algo + "\" literal): " + algo));
+								reportedKinds.add("ecb_mode");
+								highSeverityCount++;
+								hasEcbMode = true;
+							} else if (!upper.contains("/") && (upper.equals("AES") || upper.equals("DES")
+									|| upper.equals("DESEDE") || upper.equals("BLOWFISH")
+									|| upper.equals("RC2") || upper.equals("CAMELLIA") || upper.equals("SEED"))
+									&& !reportedKinds.contains("implicit_ecb_mode")) {
+								findings.add(finding("implicit_ecb_mode", "high", fullName, 0,
+										"Transformation with no mode defaults to ECB (field-indirect form — the "
+												+ "constant passed to Cipher.getInstance() is a \"" + algo + "\" "
+												+ "literal): " + algo));
+								reportedKinds.add("implicit_ecb_mode");
+								highSeverityCount++;
+								hasEcbMode = true;
+							} else if (upper.contains("/") && !upper.contains("CBC")
+									&& !upper.contains("ECB") && !upper.startsWith("RSA")
+									&& !upper.contains("GCM") && !upper.contains("OAEP")
+									&& !reportedKinds.contains("custom_cipher")) {
+								findings.add(finding("custom_cipher", "info", fullName, 0,
+										"Custom Cipher.getInstance transformation (field-indirect form — the "
+												+ "constant passed to Cipher.getInstance() is a \"" + algo + "\" "
+												+ "literal) — verify the mode and padding are secure"));
+								reportedKinds.add("custom_cipher");
+							}
+							break; // ONE resolved literal per class for the field-indirect classifier
+						}
+					}
+				}
 			}
 		}
 
