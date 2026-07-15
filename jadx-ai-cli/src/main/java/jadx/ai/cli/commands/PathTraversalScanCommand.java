@@ -129,7 +129,15 @@ public class PathTraversalScanCommand extends AbstractCommand {
 			// UNTRUSTED source is matched at CLASS scope: a real handler reads the input on one line and
 			// opens the File on another, so a same-line sink∧source AND would miss the common form.
 			boolean classHasUntrusted = UNTRUSTED.matcher(code).find();
-			boolean reportedPathTraversal = false;
+			// NO ONE/class `reportedPathTraversal` gate — path_traversal is a DATA-VALUE/INSTANCE kind
+			// (54th audit dim): a class can have MULTIPLE independent `new File(untrusted)` sinks on
+			// different lines (different methods / extra keys / base paths), each an independent traversal
+			// sink needing its own fix. The old gate reported only the FIRST and SILENTLY DROPPED the rest
+			// (verified vs real javac→d8→jadx: a class with two `new File(... + intent.getStringExtra(...))`
+			// lines reported only the first). Same family as the 53rd-dim sql_injection_provider and the
+			// 28th-dim cleartext_http per-line fixes. The path_traversal `continue` below is retained so a
+			// sink line that already fires high does NOT also fire a low traversal_literal (same-line
+			// cross-kind dedup).
 
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
@@ -148,12 +156,12 @@ public class PathTraversalScanCommand extends AbstractCommand {
 
 				// Untrusted path: a file sink in a class that takes attacker-controlled input, with no
 				// canonical guard. Class-scoped source covers both the same-line and the cross-line
-				// (String p = intent.getStringExtra(...); new File(p)) forms.
-				if (!reportedPathTraversal && untrustedPathSignal(classHasUntrusted, hasGuard, line)) {
+				// (String p = intent.getStringExtra(...); new File(p)) forms. PER-LINE (54th dim): every
+				// sink line reports its own path_traversal — multiple sinks in one class are independent.
+				if (untrustedPathSignal(classHasUntrusted, hasGuard, line)) {
 					findings.add(finding(fullName, ln, "path_traversal", "high",
 							"File path derived from untrusted input (intent extra / query param / Uri) without canonicalisation — attacker can traverse with ../"));
 					highSeverityCount++;
-					reportedPathTraversal = true;
 					continue;
 				}
 
