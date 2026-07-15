@@ -61,6 +61,18 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 	static final Pattern WAKELOCK_VAR = Pattern.compile(
 			"(?:this\\.)?(\\w+)\\s*=\\s*[^=;{}]*newWakeLock\\s*\\(");
 
+	/**
+	 * A REAL {@code .release()} call — CODE-sink, matched OUTSIDE string literals. Package-private for
+	 * testing (73rd audit dim). Used by the {@code wakelockReleased} fallback path (the no-assignment
+	 * chain form {@code pm.newWakeLock(...).acquire()}): the old {@code code.contains("release()")}
+	 * bare-substring check ALSO matched a string literal like
+	 * {@code "TODO: call this.wakeLock.release() in onDestroy"} (jadx preserves string-literal values),
+	 * SILENTLY SWALLOWING a real wakelock leak (FALSE-NEGATIVE, same shape as classHasIvSpec 71st /
+	 * hasAlwaysOn 72nd). The main path (var-release on a bound variable) is fixed in {@code wakelockReleased}
+	 * to also route its dynamic var-release pattern through {@link jadx.ai.cli.util.CodeScanUtil}.
+	 */
+	static final Pattern RELEASE_SINK = Pattern.compile("\\.release\\s*\\(\\s*\\)");
+
 	private static final class Rule {
 		final Pattern pattern;
 		final String kind;
@@ -213,6 +225,9 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 	 * genuinely present). Package-private for testing.
 	 */
 	static boolean wakelockReleased(String code) {
+		if (code == null || code.isEmpty()) {
+			return false;
+		}
 		java.util.regex.Matcher vm = WAKELOCK_VAR.matcher(code);
 		boolean foundVar = false;
 		while (vm.find()) {
@@ -222,13 +237,20 @@ public class AlarmWakelockScanCommand extends AbstractCommand {
 			String quoted = java.util.regex.Pattern.quote(varName);
 			java.util.regex.Pattern varRelease = java.util.regex.Pattern.compile(
 					"(?:this\\.)?" + quoted + "\\s*\\.\\s*release\\s*\\(\\s*\\)");
-			if (varRelease.matcher(code).find()) {
+			// Match the var-release call OUTSIDE string literals (73rd audit dim): the old
+			// varRelease.matcher(code).find() bare find ALSO matched a string literal like
+			// "TODO: call this.wakeLock.release()" (jadx preserves string-literal values), returning true
+			// and SILENTLY SWALLOWING a real wakelock leak (FALSE-NEGATIVE, same shape as classHasIvSpec
+			// 71st / hasAlwaysOn 72nd).
+			if (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, varRelease)) {
 				return true;
 			}
 		}
-		// No assignment variable found — fall back to the bare contains() check (conservative).
+		// No assignment variable found — fall back to a CODE-sink release() check OUTSIDE string
+		// literals (73rd dim): the old code.contains("release()") bare-substring check matched a string
+		// literal mentioning "release()", suppressing a real leak (FN).
 		if (!foundVar) {
-			return code.contains("release()");
+			return jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, RELEASE_SINK);
 		}
 		return false;
 	}
