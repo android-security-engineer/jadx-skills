@@ -86,22 +86,68 @@ public class InsecureApiScanCommand extends AbstractCommand {
 					+ "Settings\\.Secure\\.getString.*android_id|ANDROID_ID|"
 					+ "getWidevineDeviceId|getPropertyMediaDrm";
 
+	/**
+	 * The CODE-form arms of {@link #DEVICE_ID_REGEX} — method calls and bare identifiers ({@code Build.SERIAL},
+	 * {@code ANDROID_ID}) that decompile in CODE, matched OUTSIDE string literals (81st audit dim). The bare
+	 * {@code ANDROID_ID} identifier FP'd inside a doc string like {@code "avoid ANDROID_ID / getDeviceId for
+	 * tracking"} — {@code device_identifier}/medium invented where no real device-id read exists. codeSink=true.
+	 * NOTE: real {@code Settings.Secure.ANDROID_ID} access decompiles with the identifier FOLDED to the
+	 * string-literal value {@code "android_id"} (verified vs real javac→d8→jadx), so the bare identifier is
+	 * matched here ONLY on code that keeps it (non-d8 toolchains / a static-imported constant) — the folded
+	 * form is caught by {@link #DEVICE_ID_STRING_VALUE_REGEX} below.
+	 */
+	static final String DEVICE_ID_CODE_REGEX =
+			"Build\\.SERIAL|Build\\.getSerial\\s*\\(|getDeviceId\\s*\\(|getImei\\s*\\(|getMeid\\s*\\(|"
+					+ "getSubscriberId|getSimSerialNumber|getIccSerialNumber|"
+					+ "ANDROID_ID|"
+					+ "getWidevineDeviceId|getPropertyMediaDrm";
+
+	/**
+	 * The string-VALUE arm of {@link #DEVICE_ID_REGEX} — {@code Settings.Secure.getString(..., "android_id")},
+	 * where {@code Settings.Secure.ANDROID_ID} (a {@code static final String}) folds to the string-literal
+	 * {@code "android_id"} in the decompiled output. This arm keys on that string-literal VALUE, so it MUST
+	 * stay codeSink=false (plain find) — stripping strings would swallow the real {@code "android_id"} and FN
+	 * a genuine device-id read (same algorithm-string-value trap as unsafe-encryption DES_USAGE 80th /
+	 * command-injection SHELL/SU 68th). Package-private for testing.
+	 */
+	static final String DEVICE_ID_STRING_VALUE_REGEX = "Settings\\.Secure\\.getString.*android_id";
+
 	private static final class Rule {
 		final Pattern pattern;
 		final String kind;
 		final String severity;
 		final String detail;
+		/** True if this rule's arms are CODE-form tokens (method calls, identifiers) that must be matched
+		 * OUTSIDE string literals (81st audit dim). False for rules that key on a string-literal VALUE
+		 * (e.g. the {@code "android_id"} constant that {@code Settings.Secure.ANDROID_ID} folds to) — those
+		 * must keep a plain find() because stripping strings would swallow the real match (FN). */
+		final boolean codeSink;
 		Rule(String regex, String kind, String severity, String detail) {
+			this(regex, kind, severity, detail, false);
+		}
+		Rule(String regex, String kind, String severity, String detail, boolean codeSink) {
 			this.pattern = Pattern.compile(regex);
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
+			this.codeSink = codeSink;
 		}
 		Rule(Pattern pattern, String kind, String severity, String detail) {
+			this(pattern, kind, severity, detail, false);
+		}
+		Rule(Pattern pattern, String kind, String severity, String detail, boolean codeSink) {
 			this.pattern = pattern;
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
+			this.codeSink = codeSink;
+		}
+		/** True if this rule fires on {@code line}. codeSink rules match CODE spans only (string literals
+		 * excluded); string-VALUE rules match the whole line. */
+		boolean matches(String line) {
+			return codeSink
+					? jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern)
+					: pattern.matcher(line).find();
 		}
 	}
 
@@ -145,12 +191,23 @@ public class InsecureApiScanCommand extends AbstractCommand {
 				"DevicePolicyManager / DeviceAdminReceiver — device administration capabilities; "
 						+ "can lock screen, wipe data, set password policies; verify this is a legitimate "
 						+ "MDM/parental control app, not ransomware"),
-		new Rule(DEVICE_ID_REGEX, "device_identifier", "medium",
+		// device_identifier is SPLIT into two rules of the same kind (81st audit dim): the CODE-form arms
+		// (method calls / bare identifiers, codeSink=true — matched OUTSIDE string literals) and the
+		// string-VALUE arm (Settings.Secure.ANDROID_ID folds to "android_id", codeSink=false — must keep
+		// plain find or the folded value is stripped and a real read FNs). reportedKinds dedupes the kind,
+		// so whichever arm matches first on a line reports once per class. The CODE arm comes first so a
+		// real getDeviceId()/Build.SERIAL line reports via the CODE rule; a real folded "android_id" line
+		// reports via the string-value rule (the CODE arm's bare ANDROID_ID won't match a folded string).
+		new Rule(DEVICE_ID_CODE_REGEX, "device_identifier", "medium",
 				"Persistent device identifier (Build.SERIAL / Build.getSerial() / ANDROID_ID / getDeviceId / "
 						+ "getImei / getMeid / getSubscriberId / getSimSerialNumber / getIccSerialNumber / "
 						+ "MediaDrm Widevine device ID) — enables device fingerprinting; Google Play restricts "
 						+ "these APIs; MediaDrm is a common fallback to evade the restrictions; prefer instance "
-						+ "IDs or advertising ID"),
+						+ "IDs or advertising ID", true),
+		new Rule(DEVICE_ID_STRING_VALUE_REGEX, "device_identifier", "medium",
+				"Persistent device identifier (Settings.Secure.ANDROID_ID, folded to the \"android_id\" "
+						+ "string literal) — enables device fingerprinting; Google Play restricts it; "
+						+ "prefer instance IDs or advertising ID", false),
 		new Rule("Settings\\.Secure|Settings\\.Global", "settings_secure_read", "info",
 				"Settings.Secure / Settings.Global read — accesses device settings; verify "
 						+ "the app does not read sensitive settings (ADB_ENABLED, "
@@ -195,7 +252,7 @@ public class InsecureApiScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (!reportedKinds.contains(r.kind) && r.matches(line)) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
