@@ -70,6 +70,17 @@ public class PendingIntentScanCommand extends AbstractCommand {
 	// FLAG_MUTABLE = 0x02000000. Package-private for testing.
 	static final Pattern FLAG_IMMUTABLE = Pattern.compile("FLAG_IMMUTABLE|67108864|0x04000000", Pattern.CASE_INSENSITIVE);
 	static final Pattern FLAG_MUTABLE = Pattern.compile("FLAG_MUTABLE|33554432|0x02000000", Pattern.CASE_INSENSITIVE);
+	/** The FLAG_IMMUTABLE / FLAG_MUTABLE bitmasks. `static final int` constants that javac folds; a flags
+	 *  value OR-combined with other compile-time constants (e.g. {@code FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT}
+	 *  = {@code 67108864 | 134217728} = {@code 201326592}) is folded by javac into a SINGLE new decimal whose
+	 *  value contains the IMMUTABLE bit but is neither {@code 67108864} nor the identifier — so the
+	 *  identifier arm AND the single-value decimal arm BOTH miss it (59th audit dim). The fix tests the bit
+	 *  directly: any decimal literal in the flags argument whose value has the IMMUTABLE bit set means the
+	 *  creator is explicitly immutable (Android-12+ recommended safe form). Package-private for testing. */
+	static final long IMMUTABLE_BIT = 0x04000000L;
+	static final long MUTABLE_BIT = 0x02000000L;
+	/** Matches a decimal or hex integer literal in decompiled code (the folded flags value). Package-private for testing. */
+	static final Pattern INT_LITERAL = Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b");
 	private static final Pattern GET_BROADCAST = Pattern.compile("PendingIntent\\.getBroadcast\\s*\\(");
 	private static final Pattern GET_SERVICE = Pattern.compile("PendingIntent\\.getService\\s*\\(");
 	/** Every PendingIntent factory that takes a flags argument — the creators whose mutability matters. */
@@ -138,7 +149,8 @@ public class PendingIntentScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			boolean classHasImmutable = FLAG_IMMUTABLE.matcher(code).find();
+			boolean classHasImmutable = FLAG_IMMUTABLE.matcher(code).find()
+					|| flagsLiteralHasBit(code, IMMUTABLE_BIT);
 			boolean classHasUntrustedSource = UNTRUSTED_SOURCE.matcher(code).find();
 
 			// Mutability is a property of the creator call, not a line: inspect each
@@ -155,8 +167,8 @@ public class PendingIntentScanCommand extends AbstractCommand {
 				}
 				int close = matchParen(code, open);
 				String args = close < 0 ? code.substring(open + 1) : code.substring(open + 1, close);
-				boolean hasImmutable = FLAG_IMMUTABLE.matcher(args).find();
-				boolean hasMutable = FLAG_MUTABLE.matcher(args).find();
+				boolean hasImmutable = FLAG_IMMUTABLE.matcher(args).find() || flagsLiteralHasBit(args, IMMUTABLE_BIT);
+				boolean hasMutable = FLAG_MUTABLE.matcher(args).find() || flagsLiteralHasBit(args, MUTABLE_BIT);
 				if (hasImmutable) {
 					continue; // explicitly immutable on this axis — safe
 				}
@@ -272,6 +284,30 @@ public class PendingIntentScanCommand extends AbstractCommand {
 			}
 		}
 		return -1;
+	}
+
+	/**
+	 * True iff any decimal/hex integer literal in {@code code} has the given bitmask bit set. Used to detect
+	 * a javac-folded OR-combined flags value (e.g. {@code FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT} →
+	 * {@code 201326592}, which has the {@link #IMMUTABLE_BIT} set) that the identifier / single-value arms
+	 * miss (59th audit dim). Package-private for testing.
+	 */
+	static boolean flagsLiteralHasBit(String code, long bit) {
+		if (code == null || bit == 0) {
+			return false;
+		}
+		java.util.regex.Matcher m = INT_LITERAL.matcher(code);
+		while (m.find()) {
+			try {
+				long v = Long.decode(m.group());
+				if ((v & bit) != 0) {
+					return true;
+				}
+			} catch (NumberFormatException e) {
+				// not a parseable literal — skip
+			}
+		}
+		return false;
 	}
 
 	/** 1-based line number of a character offset. */
