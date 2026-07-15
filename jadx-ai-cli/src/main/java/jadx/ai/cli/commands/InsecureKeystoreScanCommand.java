@@ -63,6 +63,17 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 			"setUserAuthenticationRequired\\s*\\(\\s*false");
 	private static final Pattern SET_USER_AUTH_REQUIRED_TRUE = Pattern.compile(
 			"setUserAuthenticationRequired\\s*\\(\\s*true");
+	/**
+	 * A REAL {@code KeyGenParameterSpec.Builder(} / {@code new KeyGenParameterSpec} usage — CODE-sink,
+	 * matched OUTSIDE string literals. Package-private for testing (74th audit dim). The class-level
+	 * {@code key_no_auth} gate used {@code code.contains("KeyGenParameterSpec")} — a bare substring match
+	 * that ALSO matched a string literal like {@code "TODO: use KeyGenParameterSpec.Builder"} (verified vs
+	 * real javac→d8→jadx: jadx preserves string-literal values, and javac/d8 drop UNUSED imports, so the
+	 * class name can exist ONLY in a string literal) → FP'd {@code key_no_auth}/high on a class that never
+	 * used KeyGenParameterSpec. This CODE-sink form matches only a real Builder/new usage.
+	 */
+	static final Pattern KEYGEN_USE = Pattern.compile(
+			"KeyGenParameterSpec\\s*\\.\\s*Builder|new\\s+KeyGenParameterSpec");
 	/** Explicitly disables the unlocked-device requirement — key material usable on a locked device. */
 	static final Pattern SET_UNLOCKED_DEVICE_FALSE = Pattern.compile(
 			"setUnlockedDeviceRequired\\s*\\(\\s*false");
@@ -164,8 +175,11 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				// Key without user auth requirement
-				if (!reportedNoAuth && SET_USER_AUTH_REQUIRED_FALSE.matcher(line).find()) {
+				// Key without user auth requirement. setUserAuthenticationRequired(false) matched OUTSIDE
+				// string literals (74th audit dim): a string literal like "call setUserAuthenticationRequired(false)"
+				// would otherwise FP key_no_auth on the string line and prematurely set reportedNoAuth.
+				if (!reportedNoAuth
+						&& jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, SET_USER_AUTH_REQUIRED_FALSE)) {
 					findings.add(finding("key_no_auth", "high", fullName, i + 1,
 							"setUserAuthenticationRequired(false) — key can be used without user "
 									+ "authentication (biometric/PIN); any app with keystore access can use this key"));
@@ -251,10 +265,20 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 				}
 			}
 
-			// Class-level: KeyGenParameterSpec used but setUserAuthenticationRequired never called
-			if (!reportedNoAuth && code.contains("KeyGenParameterSpec")
-					&& !SET_USER_AUTH_REQUIRED_TRUE.matcher(code).find()
-					&& !SET_USER_AUTH_REQUIRED_FALSE.matcher(code).find()) {
+			// Class-level: KeyGenParameterSpec used but setUserAuthenticationRequired never called.
+			// KeyGenParameterSpec matched as a REAL Builder/new usage OUTSIDE string literals (74th audit
+			// dim): the old code.contains("KeyGenParameterSpec") bare-substring gate ALSO matched a string
+			// literal like "TODO: use KeyGenParameterSpec.Builder" (jadx preserves string-literal values;
+			// javac/d8 drop unused imports so the name could exist ONLY in a string) → FP key_no_auth/high
+			// on a class that never used KeyGenParameterSpec. The setUserAuthenticationRequired gates are
+			// ALSO matched OUTSIDE string literals: a string literal mentioning
+			// "setUserAuthenticationRequired(true)" would otherwise satisfy the TRUE gate and SILENTLY
+			// SWALLOW a real key_no_auth/high (FALSE-NEGATIVE, same shape as classHasIvSpec 71st /
+			// wakelockReleased 73rd). Verified vs real javac→d8→jadx paired probes both directions.
+			if (!reportedNoAuth
+					&& jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, KEYGEN_USE)
+					&& !jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, SET_USER_AUTH_REQUIRED_TRUE)
+					&& !jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, SET_USER_AUTH_REQUIRED_FALSE)) {
 				findings.add(finding("key_no_auth", "high", fullName, 0,
 						"KeyGenParameterSpec used but setUserAuthenticationRequired() never called — "
 								+ "key defaults to not requiring user auth; add setUserAuthenticationRequired(true)"));
