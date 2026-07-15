@@ -109,14 +109,23 @@ public class DataResidueScanCommand extends AbstractCommand {
 	/**
 	 * True iff the class is a ContentProvider that writes (insert/update) but never deletes — data
 	 * added to the provider is never cleaned up and survives uninstall. Package-private for testing.
+	 *
+	 * <p>All three gates matched OUTSIDE string literals (79th audit dim): the bare
+	 * {@code .matcher(code).find()} on CONTENT_PROVIDER_MARKER / PROVIDER_WRITE / PROVIDER_DELETE matched
+	 * tokens inside a STRING LITERAL. The {@code hasDelete} gate is a SUPPRESSION gate — a doc/todo string
+	 * like {@code "todo: call repository.delete(TABLE, where, args) in cleanup"} set {@code hasDelete=true}
+	 * → {@code !hasDelete} false → the real {@code content_provider_residue}/medium finding was SWALLOWED
+	 * (silent FN, verified vs real javac→d8→jadx probe+ctrl). The {@code hasWrite} gate (detection) had the
+	 * converse FP. jadx PRESERVES string-literal values; routing all three through
+	 * {@link jadx.ai.cli.util.CodeScanUtil#sinkOutsideStrings} tests CODE spans only.
 	 */
 	static boolean contentProviderResidueSignal(String code) {
 		if (code == null || code.isEmpty()) {
 			return false;
 		}
-		boolean isProvider = CONTENT_PROVIDER_MARKER.matcher(code).find();
-		boolean hasWrite = PROVIDER_WRITE.matcher(code).find();
-		boolean hasDelete = PROVIDER_DELETE.matcher(code).find();
+		boolean isProvider = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, CONTENT_PROVIDER_MARKER);
+		boolean hasWrite = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, PROVIDER_WRITE);
+		boolean hasDelete = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, PROVIDER_DELETE);
 		return isProvider && hasWrite && !hasDelete;
 	}
 
