@@ -75,9 +75,17 @@ public class StorageScanCommand extends AbstractCommand {
 			// (openFileOutput/getSharedPreferences/getDir/openOrCreateDatabase with mode 1|3) avoid false
 			// positives on a bare `1` (which is also MODE_PRIVATE). Mirrors InsecureFileIoScan's arms +
 			// adds openOrCreateDatabase (also folds, InsecureFileIoScan omits it).
+			//
+			// The `(?:1|3)` literal arms cannot cover a folded OR-combination with MODE_APPEND (63rd audit
+			// dim, same family as the 59th-62nd-dim OR-combos): MODE_WORLD_READABLE(1) | MODE_APPEND(32768)
+			// folds to 32769 — the token "1" does not appear as a standalone word in "32769" and `\b(?:1|3)\b`
+			// does not match it, so `world_readable`/high was a SILENT FN on the (deprecated but still-seen
+			// in legacy malware) "world-readable + append" form. The per-line bit-test supplement below
+			// (fileModeCallHasWorldBit(line, READABLE_BIT)) covers the folded combo.
 			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:1|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:1|3)\\b|getDir\\s*\\([^,]*,\\s*(?:1|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:1|3)\\b|MODE_WORLD_READABLE", "world_readable", "high",
 					"MODE_WORLD_READABLE — any app on the device can read this file/prefs/db (folds to 1)"),
-			// MODE_WORLD_WRITEABLE = 2; mode 2 (WRITABLE), 3 (READABLE|WRITABLE).
+			// MODE_WORLD_WRITEABLE = 2; mode 2 (WRITABLE), 3 (READABLE|WRITABLE). Folded combos with MODE_APPEND:
+			// MODE_WORLD_WRITEABLE(2)|MODE_APPEND(32768) -> 32770; bit-test supplement covers it (63rd dim).
 			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:2|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:2|3)\\b|getDir\\s*\\([^,]*,\\s*(?:2|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:2|3)\\b|MODE_WORLD_WRITEABLE|MODE_WORLD_WRITABLE", "world_writable", "high",
 					"MODE_WORLD_WRITEABLE — any app on the device can overwrite this file/prefs/db (folds to 2)"),
 			new Rule("getExternalStorageDirectory\\(", "external_storage", "medium",
@@ -100,6 +108,23 @@ public class StorageScanCommand extends AbstractCommand {
 			Pattern.compile("EncryptedSharedPreferences|androidx\\.security\\.crypto|MasterKey");
 	private static final Pattern SQLCIPHER_MARKER =
 			Pattern.compile("net\\.sqlcipher|SQLiteDatabase\\.loadLibs|net/sqlcipher");
+
+	/**
+	 * The {@code MODE_WORLD_READABLE} bitmask (0x1). {@code MODE_WORLD_READABLE | MODE_APPEND} (1 | 32768) and
+	 * similar OR-combinations of {@code static final int} file-mode constants are folded by javac into a SINGLE
+	 * new decimal (e.g. 32769) whose value has the 0x1 bit set but is neither 1 nor 3 — so the Rule's
+	 * {@code (?:1|3)} literal arms miss it (63rd audit dim, same family as the 59th-62nd-dim OR-combos).
+	 * A file-mode call whose folded mode value has this bit set IS world-readable. Package-private for testing.
+	 */
+	static final long READABLE_BIT = 0x1L;
+	/** The {@code MODE_WORLD_WRITEABLE} bitmask (0x2). Folded {@code MODE_WORLD_WRITEABLE|MODE_APPEND} → 32770. */
+	static final long WRITEABLE_BIT = 0x2L;
+	/**
+	 * A file-mode-taking call (openFileOutput / getSharedPreferences / getDir / openOrCreateDatabase) — its
+	 * mode-argument literal is tested for the world-readable / world-writable bit. Package-private for testing.
+	 */
+	static final Pattern FILE_MODE_CALL = Pattern.compile(
+			"(?:openFileOutput|getSharedPreferences|getDir|openOrCreateDatabase)\\s*\\([^)]*\\)");
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -142,6 +167,8 @@ public class StorageScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				int ln = i + 1;
+				boolean reportedWorldReadable = false;
+				boolean reportedWorldWritable = false;
 				for (Rule rule : RULES) {
 					if (!rule.pattern.matcher(line).find()) {
 						continue;
@@ -155,9 +182,32 @@ public class StorageScanCommand extends AbstractCommand {
 						continue;
 					}
 					findings.add(finding(fullName, ln, rule.kind, rule.severity, rule.detail));
+					if ("world_readable".equals(rule.kind)) {
+						reportedWorldReadable = true;
+					} else if ("world_writable".equals(rule.kind)) {
+						reportedWorldWritable = true;
+					}
 					if (findings.size() >= limit) {
 						break;
 					}
+				}
+				// Folded-combo supplement (63rd audit dim): a file-mode call whose folded mode value has the
+				// WORLD_READABLE / WORLD_WRITEABLE bit set (e.g. MODE_WORLD_READABLE|MODE_APPEND -> 32769) is
+				// missed by the `(?:1|3)`/`(?:2|3)` literal arms — surface it here if not already reported
+				// by the literal arms on this line.
+				if (findings.size() < limit && !reportedWorldReadable
+						&& fileModeCallHasWorldBit(line, READABLE_BIT)) {
+					findings.add(finding(fullName, ln, "world_readable", "high",
+							"MODE_WORLD_READABLE — any app on the device can read this file/prefs/db (folds to 1; "
+									+ "detected via the folded mode value's WORLD_READABLE bit, e.g. "
+									+ "MODE_WORLD_READABLE|MODE_APPEND -> 32769)"));
+				}
+				if (findings.size() < limit && !reportedWorldWritable
+						&& fileModeCallHasWorldBit(line, WRITEABLE_BIT)) {
+					findings.add(finding(fullName, ln, "world_writable", "high",
+							"MODE_WORLD_WRITEABLE — any app on the device can overwrite this file/prefs/db "
+									+ "(folds to 2; detected via the folded mode value's WORLD_WRITEABLE bit, e.g. "
+									+ "MODE_WORLD_WRITEABLE|MODE_APPEND -> 32770)"));
 				}
 			}
 		}
@@ -169,6 +219,36 @@ public class StorageScanCommand extends AbstractCommand {
 		data.put("usesSqlCipher", usesSqlCipher);
 		data.put("truncated", findings.size() >= limit);
 		return JsonOutput.ok(data);
+	}
+
+	/**
+	 * True iff a file-mode-taking call (openFileOutput / getSharedPreferences / getDir / openOrCreateDatabase)
+	 * in {@code line} has a decimal/hex literal argument with the given world bit set — i.e. a javac-folded
+	 * OR-combination of file-mode constants that includes MODE_WORLD_READABLE (bit 0x1) or MODE_WORLD_WRITEABLE
+	 * (bit 0x2), e.g. {@code openFileOutput("f", 32769)} = MODE_WORLD_READABLE|MODE_APPEND. Covers the folded-
+	 * combo form the {@code (?:1|3)}/{@code (?:2|3)} literal arms miss (63rd audit dim). The call-context
+	 * restriction avoids a bare {@code 32769} elsewhere false-positive-ing. Package-private for testing.
+	 */
+	static boolean fileModeCallHasWorldBit(String line, long bit) {
+		if (line == null || bit == 0) {
+			return false;
+		}
+		java.util.regex.Matcher cm = FILE_MODE_CALL.matcher(line);
+		while (cm.find()) {
+			String call = cm.group();
+			java.util.regex.Matcher im = java.util.regex.Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b").matcher(call);
+			while (im.find()) {
+				try {
+					long v = Long.decode(im.group());
+					if ((v & bit) != 0) {
+						return true;
+					}
+				} catch (NumberFormatException e) {
+					// skip
+				}
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, Object> finding(String cls, int line, String kind, String severity, String detail) {
