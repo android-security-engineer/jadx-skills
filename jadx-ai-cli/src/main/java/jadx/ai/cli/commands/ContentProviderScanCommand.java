@@ -223,11 +223,15 @@ public class ContentProviderScanCommand extends AbstractCommand {
 			// SQL_CONCAT matched ANY rawQuery/execSQL call — flagging parameterized queries as a false
 			// positive — while missing String.format/StringBuilder/.concat forms; this line-scope
 			// sink+dynamic-construction form is precise (parameterized rawQuery("...?", args) does NOT fire)
-			// and covers every dynamic-construction variant. ONE/class.
+			// and covers every dynamic-construction variant. PER-LINE (53rd audit dim): sql_injection_provider
+			// is a data-value/instance kind — a ContentProvider.query() can have MULTIPLE rawQuery calls on
+			// different lines, each concatenating a different selection/sortOrder — each is an independent
+			// IPC-reachable injection point that needs its own fix. The old ONE/class `reportedSqlInj` gate
+			// (the loop's `!reportedSqlInj` condition) reported only the FIRST and SILENTLY DROPPED the rest
+			// (verified vs real javac→d8→jadx: a query() with two rawQuery concat lines reported only line 1).
 			if (hasQuery && findings.size() < limit) {
-				boolean reportedSqlInj = false;
 				String[] lines = code.split("\n", -1);
-				for (int i = 0; i < lines.length && !reportedSqlInj; i++) {
+				for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 					String line = lines[i];
 					if (SQL_SINK.matcher(line).find()
 							&& (CONCAT.matcher(line).find() || PROVIDER_SQL_DYNAMIC_ARG.matcher(line).find())) {
@@ -236,7 +240,6 @@ public class ContentProviderScanCommand extends AbstractCommand {
 										+ "selection/sortOrder arguments may enable SQL injection; "
 										+ "use parameterized queries (selectionArgs)"));
 						highSeverityCount++;
-						reportedSqlInj = true;
 					}
 				}
 			}
