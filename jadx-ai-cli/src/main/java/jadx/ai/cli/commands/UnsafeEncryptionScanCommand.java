@@ -71,7 +71,9 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 					// (19th audit dimension: gate must admit folded/renamed forms.)
 					+ "\\]\\s*\\^\\s*\\w");
 
-	private static final Pattern CUSTOM_ENCRYPTION = Pattern.compile(
+	// Package-private for testing (80th audit dim): all arms are CODE-form (method defs / identifiers /
+	// calls) → codeSink=true, matched OUTSIDE string literals.
+	static final Pattern CUSTOM_ENCRYPTION = Pattern.compile(
 			"private.*encrypt\\s*\\(|public.*encrypt\\s*\\(|"
 					+ "private.*decrypt\\s*\\(|public.*decrypt\\s*\\(|"
 					+ "customEncrypt|customDecrypt|myEncrypt|simpleEncrypt|"
@@ -98,10 +100,14 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 					+ "simpleXor|\\^\\s*\\(\\s*byte|byte.*\\^.*byte|"
 					+ "\\b\\w+\\s*\\[[^]]*\\]\\s*\\^=|"
 					+ "\\]\\s*\\^\\s*\\w");
-	private static final Pattern RC4_USAGE = Pattern.compile(
+	// Package-private for testing (80th audit dim): RC4_USAGE keys partly on the "RC4" string-literal value
+	// (Cipher.getInstance("RC4")), so it MUST stay codeSink=false — stripping strings would FN a real RC4.
+	static final Pattern RC4_USAGE = Pattern.compile(
 			"RC4|ARCFOUR|Arcfour|rc4|RC4Cipher|"
 					+ "\"RC4\"|ARC4");
-	private static final Pattern DES_USAGE = Pattern.compile(
+	// Package-private for testing (80th audit dim): DES_USAGE keys on the "DES"/"DES/CBC/..." string-literal
+	// value (Cipher.getInstance("DES/CBC/PKCS5Padding")), so it MUST stay codeSink=false.
+	static final Pattern DES_USAGE = Pattern.compile(
 			"\"DES\"|\"DESede\"|DES/CBC|DES/ECB|DES/OFB|DES/CFB|"
 					+ "DESede/CBC|DESede/ECB|KeyGenerator.*DES|"
 					+ "DESEDE|DESede|Blowfish");
@@ -137,21 +143,38 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 		final String kind;
 		final String severity;
 		final String detail;
+		/** True if this rule's arms are CODE-form tokens (operators, calls, method defs) that must be matched
+		 * OUTSIDE string literals (80th audit dim). False for rules that key on a string-literal VALUE (an
+		 * algorithm/protocol name like "DES"/"RC4"/"SSL" inside Cipher.getInstance(...)) — those must keep a
+		 * plain find() because stripping strings would swallow the real algorithm-name match (FN). */
+		final boolean codeSink;
 		Rule(Pattern pattern, String kind, String severity, String detail) {
+			this(pattern, kind, severity, detail, false);
+		}
+		Rule(Pattern pattern, String kind, String severity, String detail, boolean codeSink) {
 			this.pattern = pattern;
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
+			this.codeSink = codeSink;
+		}
+		/** True if this rule fires on {@code line}. codeSink rules match CODE spans only (string literals
+		 * excluded); string-VALUE rules match the whole line (a doc string mentioning "DES" stays a
+		 * tolerated over-match — preferred over FN'ing a real Cipher.getInstance("DES")). */
+		boolean matches(String line) {
+			return codeSink
+					? jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern)
+					: pattern.matcher(line).find();
 		}
 	}
 
 	private static final Rule[] RULES = {
 		new Rule(XOR_ENCRYPTION, "xor_encryption", "high",
 				"XOR-based 'encryption' — trivially reversible by XOR with same key; "
-						+ "not real encryption; use AES-GCM or ChaCha20-Poly1305"),
+						+ "not real encryption; use AES-GCM or ChaCha20-Poly1305", true),
 		new Rule(CUSTOM_ENCRYPTION, "custom_encryption", "high",
 				"Custom encrypt/decrypt method — likely insecure; use platform "
-						+ "javax.crypto.Cipher with standard algorithms (AES-GCM)"),
+						+ "javax.crypto.Cipher with standard algorithms (AES-GCM)", true),
 		new Rule(RC4_USAGE, "rc4_usage", "high",
 				"RC4 stream cipher — vulnerable to Fluhrer/Mantin/Shamir attack "
 						+ "and statistical bias; use AES-GCM or ChaCha20-Poly1305"),
@@ -163,7 +186,7 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 						+ "POODLE/BEAST and other protocol attacks; enforce TLS 1.2+"),
 		new Rule(CUSTOM_PADDING, "custom_padding", "medium",
 				"Custom or unusual padding scheme — may be vulnerable to padding oracle "
-						+ "attacks; use PKCS7Padding with authenticated encryption (GCM)"),
+						+ "attacks; use PKCS7Padding with authenticated encryption (GCM)", true),
 	};
 
 	@Override
@@ -205,7 +228,7 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (!reportedKinds.contains(r.kind) && r.matches(line)) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
