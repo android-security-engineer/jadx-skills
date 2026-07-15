@@ -318,13 +318,21 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 				highSeverityCount++;
 			}
 
-			// OkHttp without TLS config
+			// OkHttp without TLS config. Reported as a class-scope medium and then the per-line RULES loop
+			// BELOW still runs — the old code had a `continue` here that skipped the entire per-line loop
+			// (incl. trust_all_x509/high, insecure_retrofit/high, cleartext_http) AND the field-indirect
+			// retrofit fallback whenever an OkHttp builder lacked an sslSocketFactory/hostnameVerifier/
+			// certificatePinner token (verified vs real javac→d8→jadx: a class with OkHttpClient.Builder +
+			// Retrofit.Builder().baseUrl("http://...") + no SSL token hit this early-out, so insecure_okhttp
+			// /medium was reported but insecure_retrofit/high was SILENTLY DROPPED — a silent HIGH FN). The
+			// OkHttp-misconfig and the Retrofit cleartext / trust-all / cleartext-URL signals are ORTHOGONAL
+			// (incomplete-TLS-config vs cleartext/trust-all), so they must all collect. insecure_okhttp is a
+			// ONE/class class-scope if (not in the loop), so dropping the `continue` does NOT re-report it.
 			if (classHasOkHttpBuilder && !classHasOkHttpSsl) {
 				findings.add(finding("insecure_okhttp", "medium", fullName, 0,
 						"OkHttpClient.Builder without sslSocketFactory/hostnameVerifier/"
 								+ "certificatePinner — uses platform defaults which may be "
 								+ "insufficient; explicitly configure TLS and certificate pinning"));
-				continue; // already reported for this class
 			}
 
 			// Per-line rule detection. Each line reports AT MOST one finding per kind (a single line rarely
