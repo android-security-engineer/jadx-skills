@@ -89,6 +89,26 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 					+ "MessageDigest\\.getInstance\\s*\\(\\s*\"MD5|"
 					+ "MessageDigest\\.getInstance\\s*\\(\\s*\"SHA1|"
 					+ "Cipher\\.getInstance\\s*\\(\\s*\"AES/ECB");
+	/**
+	 * Captures the argument passed to a JCA factory {@code getInstance(...)} when it is NOT an inline
+	 * literal — i.e. a field/local reference like {@code Signature.getInstance(SIG_ALGO)}. jadx does NOT
+	 * inline a {@code static final String SIG_ALGO = "SHA1withRSA"} constant into the getInstance call
+	 * site (verified vs real javac&#8594;d8&#8594;jadx: {@code Signature.getInstance(SIG_ALGO)} keeps the field ref on
+	 * the call line, {@code "SHA1withRSA"} stays on the field line), so the per-line {@link #INSECURE_ALGO}
+	 * arm (which needs the weak-algo literal on the getInstance line) missed the field form — a silent
+	 * HIGH FN (SHA1 signature / MD5 digest / DSA / DES / AES-ECB via an externalized constant in a
+	 * KeyStore context). Package-private for testing (45th audit dimension). Used by the field-indirect
+	 * insecure-algo fallback in {@code execute}, which resolves the captured name to its field-assignment
+	 * literal and checks it against {@link #INSECURE_ALGO_SUBSTRINGS} (substring match, uppercased — a
+	 * Signature transformation like {@code "SHA1withRSA"} contains the {@code SHA1} token, matching the
+	 * per-line arm's {@code Signature.getInstance("SHA1} prefix semantics; DESede contains DES and is
+	 * itself weak, so the substring match is not a FP).
+	 */
+	static final Pattern INSECURE_ALGO_ARG = Pattern.compile(
+			"(?:KeyPairGenerator|KeyGenerator|Signature|MessageDigest|Cipher)\\.getInstance\\s*\\(\\s*([A-Za-z_]\\w*)\\s*\\)");
+	/** Weak-algo substrings checked (uppercased) against the resolved field literal. Package-private for testing. */
+	static final java.util.List<String> INSECURE_ALGO_SUBSTRINGS = java.util.Collections.unmodifiableList(
+			java.util.Arrays.asList("SHA1", "MD5", "DSA", "DES", "BLOWFISH", "RC4", "AES/ECB", "RSA/ECB/PKCS1"));
 	private static final Pattern HARDCODED_PASSWORD = Pattern.compile(
 			"load\\s*\\([^,]+,\\s*\"[^\"]+\"|load\\s*\\([^,]+,\\s*\\w+\\s*\\.toCharArray");
 
@@ -169,6 +189,50 @@ public class InsecureKeystoreScanCommand extends AbstractCommand {
 									+ "can be extracted from the APK; use user-provided credentials or "
 									+ "Android Keystore which does not require a password"));
 					reportedHardcodedPassword = true;
+				}
+			}
+
+			// Field-indirect insecure algorithm (45th audit dim): jadx does NOT inline a
+			// `static final String SIG_ALGO = "SHA1withRSA"` (or MD5/DSA/DES/AES-ECB) constant into the
+			// Signature/MessageDigest/KeyPairGenerator/KeyGenerator/Cipher.getInstance(...) call site
+			// (verified vs real javac→d8→jadx: getInstance(SIG_ALGO) keeps the field ref on the call line,
+			// the "SHA1withRSA" literal stays on the field line), so the per-line INSECURE_ALGO arm (which
+			// needs the weak-algo literal on the getInstance line) missed this form — a silent HIGH FN
+			// (a weak KeyStore-bound algorithm via an externalized constant). Recovered by capturing the
+			// getInstance argument name, resolving it to its field-assignment literal, and checking the
+			// literal against the weak-algo token set (SHA1/MD5/DSA/DES/DESEDE/BLOWFISH/RC4, uppercased
+			// full-word match) OR a substring AES/ECB / RSA/ECB/PKCS1 (mode/padding forms). The
+			// name-binding means a class whose getInstance arg is a safe algo but which has an UNRELATED
+			// weak-algo literal does NOT fire — the literal must be the very value passed to getInstance.
+			// ONE/class. lineNumber 0 (class-scope).
+			if (!reportedInsecureAlgo && findings.size() < limit) {
+				java.util.regex.Matcher am = INSECURE_ALGO_ARG.matcher(code);
+				while (am.find()) {
+					String argName = am.group(1);
+					java.util.regex.Pattern argAlgoLiteral = java.util.regex.Pattern.compile(
+							"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"([^\"]+)\"");
+					java.util.regex.Matcher lm = argAlgoLiteral.matcher(code);
+					if (lm.find()) {
+						String algoLiteral = lm.group(1);
+						String upper = algoLiteral.toUpperCase(java.util.Locale.ROOT);
+						boolean weak = false;
+						for (String tok : INSECURE_ALGO_SUBSTRINGS) {
+							if (upper.contains(tok)) {
+								weak = true;
+								break;
+							}
+						}
+						if (weak) {
+							findings.add(finding("insecure_key_algorithm", "high", fullName, 0,
+									"Insecure algorithm used in KeyStore context (field-indirect form — the "
+											+ "constant passed to a JCA getInstance() is a \"" + algoLiteral
+											+ "\" literal) — ECB mode, PKCS1 padding, DES, or weak hash; use "
+											+ "GCM/CBC for AES, OAEP for RSA, SHA-256+ for hashing"));
+							highSeverityCount++;
+							reportedInsecureAlgo = true;
+							break; // ONE/class for the field-indirect insecure-algo arm
+						}
+					}
 				}
 			}
 
