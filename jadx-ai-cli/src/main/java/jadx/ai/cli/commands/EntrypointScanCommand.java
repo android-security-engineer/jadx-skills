@@ -32,6 +32,21 @@ public class EntrypointScanCommand extends AbstractCommand {
 	private static final Pattern LAUNCHER_FILTER = Pattern.compile("android.intent.category.LAUNCHER");
 	private static final Pattern MAIN_ACTION = Pattern.compile("android.intent.action.MAIN");
 
+	/**
+	 * A REAL {@code System.loadLibrary(} / {@code System.load(} call — CODE-sink, matched OUTSIDE string
+	 * literals. Package-private for testing (75th audit dim). The old jni-load gate was
+	 * {@code code.contains("System.loadLibrary(") || code.contains("System.load(")} — bare substring
+	 * matches that ALSO matched a string literal like
+	 * {@code "use System.loadLibrary(\"mynative\") to load"} (verified vs real javac→d8→jadx: jadx
+	 * preserves string-literal values), FP'ing a {@code jni-load} entrypoint on a class that never loaded
+	 * a native lib (same shape as command-injection 68th / webview-url 69th / serialization 70th — the
+	 * CODE-sink-in-string-literal FP family). {@code System\.load(?:Library)?\s*\(} covers both
+	 * {@code System.load(} (no Library) and {@code System.loadLibrary(} — they share the {@code System.load}
+	 * prefix and differ by {@code Library} before {@code (}; the optional group distinguishes them without
+	 * one swallowing the other.
+	 */
+	static final Pattern SYSTEM_LOAD_SINK = Pattern.compile("System\\.load(?:Library)?\\s*\\(");
+
 	/** Extracts android:exported="..." from a manifest component block; null if absent. */
 	private static final Pattern EXPORTED_ATTR = Pattern.compile(
 			"android:exported\\s*=\\s*\"(true|false)\"");
@@ -99,8 +114,11 @@ public class EntrypointScanCommand extends AbstractCommand {
 				}
 			}
 
-			// JNI loadLibrary
-			if (code.contains("System.loadLibrary(") || code.contains("System.load(")) {
+			// JNI loadLibrary — System.loadLibrary( / System.load( matched OUTSIDE string literals (75th
+			// audit dim): the old code.contains("System.loadLibrary(") bare-substring gate ALSO matched a
+			// string literal like "use System.loadLibrary(\"mynative\")" (jadx preserves string-literal
+			// values), FP'ing a jni-load entrypoint on a class that never loaded a native lib.
+			if (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, SYSTEM_LOAD_SINK)) {
 				Map<String, Object> ep = new LinkedHashMap<>();
 				ep.put("kind", "jni-load");
 				ep.put("className", fullName);
