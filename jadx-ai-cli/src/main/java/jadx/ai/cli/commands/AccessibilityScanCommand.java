@@ -90,9 +90,14 @@ public class AccessibilityScanCommand extends AbstractCommand {
 					"Handles TYPE_VIEW_TEXT_CHANGED (=16) — captures keystrokes / field edits across apps via "
 							+ "the accessibility event stream. The constant is a `static final int` folded to 16 "
 							+ "by javac/d8, so jadx emits `getEventType() == 16` / `case 16:`"),
-			new Rule("canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS",
+			new Rule("canRetrieveWindowContent|flagRetrieveInteractiveWindows|FLAG_RETRIEVE_INTERACTIVE_WINDOWS"
+						+ "|\\.flags\\s*\\|=\\s*64\\b|\\.flags\\s*=\\s*[^;]*\\b64\\b",
 					"window_content_capability", "info",
-					"Requests window-content retrieval capability (canRetrieveWindowContent / flagRetrieveInteractiveWindows) — broad read access to other apps' UI"));
+					"Requests window-content retrieval capability (canRetrieveWindowContent / flagRetrieveInteractiveWindows) — broad read access to other apps' UI. "
+							+ "FLAG_RETRIEVE_INTERACTIVE_WINDOWS is a `static final int` (=64, 0x40) that javac/d8 folds to the "
+							+ "decimal literal `64`, so jadx emits `info.flags |= 64` and the identifier never appears — the "
+							+ "folded-form arms (flags |= 64 / flags = ...64) cover the programmatic-set path (52nd audit dim, "
+							+ "same family as the batch-31 FLAG_SECURE/FLAG_IMMUTABLE folds; verified vs real javac→d8→jadx)"));
 
 	/**
 	 * Write-primitive rules (UI automation / node actions). Orthogonal to the read axis above, so
