@@ -55,9 +55,11 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 	private static final Pattern WEBVIEW_URL_MARKER = Pattern.compile(
 			"loadUrl|shouldOverrideUrlLoading|WebView");
 
-	private static final Pattern LOAD_URL = Pattern.compile(
+	/** Per-line loadUrl sink. Package-private for testing (58th audit dimension). */
+	static final Pattern LOAD_URL = Pattern.compile(
 			"\\.loadUrl\\s*\\(");
-	private static final Pattern URL_FROM_INTENT = Pattern.compile(
+	/** URL-from-Intent source — matched at class scope. Package-private for testing (58th audit dim). */
+	static final Pattern URL_FROM_INTENT = Pattern.compile(
 			"getIntent\\s*\\(\\s*\\)\\.getStringExtra|getIntent\\s*\\(\\s*\\)\\.getData|"
 					+ "getIntent\\s*\\(\\s*\\)\\.getParcelableExtra|getIntent\\s*\\(\\s*\\)\\.getBundleExtra|"
 					+ "intent\\.getStringExtra|intent\\.getData|"
@@ -77,8 +79,8 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 	 *  and no real host/scheme check reported url_whitelist/info FP and dropped url_no_whitelist/medium).
 	 *  A real URL whitelist almost always parses the host/scheme ({@code getHost(}/{@code getScheme(}) or
 	 *  names itself ({@code ALLOWED_HOSTS}/{@code whitelist}/{@code allowedDomains}) or compiles a
-	 *  {@code Pattern} — those specific arms remain. */
-	private static final Pattern WHITELIST = Pattern.compile(
+	 *  {@code Pattern} — those specific arms remain. Package-private for testing (58th audit dim). */
+	static final Pattern WHITELIST = Pattern.compile(
 			"Pattern\\.compile|"
 					+ "ALLOWED_HOSTS|ALLOWED_DOMAINS|WHITELIST|whitelist|allowedHosts|allowedDomains|"
 					+ "getHost\\s*\\(|getScheme\\s*\\(");
@@ -125,33 +127,35 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 				hasWhitelist = true;
 			}
 
-			// Per-line detection
-			boolean reportedUrlFromIntent = false;
-			boolean reportedRedirect = false;
-			boolean reportedNoWhitelist = false;
-
+			// Per-line detection. NO ONE/class gates for url_from_intent / url_redirect / url_no_whitelist
+			// (58th audit dim): all three are DATA-VALUE/INSTANCE kinds — a WebView class can have MULTIPLE
+			// independent loadUrl(intentUrl) sinks on different lines (different WebViews / different intent
+			// extractions) AND multiple shouldOverrideUrlLoading overrides, each an independent
+			// attacker-controllable-URL load / redirect point needing its own fix. The old
+			// `reportedUrlFromIntent` / `reportedRedirect` / `reportedNoWhitelist` flags reported only the
+			// FIRST of each kind and SILENTLY DROPPED the rest (verified vs real javac→d8→jadx: a class with
+			// two loadUrl(getIntent()...) lines reported only the first). Same family as the 53rd–57th-dim
+			// per-line fixes. url_from_intent still has NO `continue` (50th dim): it and url_no_whitelist are
+			// ORTHOGONAL — a loadUrl(intentUrl) line with no whitelist surfaces BOTH (high + medium).
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				// URL from Intent loaded into WebView. NO `continue` (50th audit dim): url_from_intent
-				// (high, URL-from-Intent source risk) and url_no_whitelist (medium, no host/scheme guard)
-				// are ORTHOGONAL — a WebView that loads an intent URL with no whitelist has BOTH, and the
-				// old `continue` dropped url_no_whitelist on the same loadUrl line (silent medium FN). Fall
-				// through to the url_no_whitelist arm so both collect. url_from_intent keeps its ONE/class
-				// dedup (reportedUrlFromIntent).
-				if (!reportedUrlFromIntent && LOAD_URL.matcher(line).find()
-						&& classHasUrlFromIntent) {
+				// URL from Intent loaded into WebView. PER-LINE (58th dim): every loadUrl(intentUrl) line
+				// reports its own url_from_intent — multiple sinks in one class are independent. NO `continue`
+				// (50th dim): fall through to url_no_whitelist so the same loadUrl line surfaces BOTH
+				// (high URL-from-Intent source risk + medium no-whitelist guard).
+				if (LOAD_URL.matcher(line).find() && classHasUrlFromIntent) {
 					findings.add(finding("url_from_intent", "high", fullName, i + 1,
 							"WebView.loadUrl() with URL from Intent extra/data — an attacker controls "
 									+ "the URL via deep link or exported activity; add URL whitelist validation "
 									+ "before loading"));
 					highSeverityCount++;
-					reportedUrlFromIntent = true;
 				}
 
-				// Open redirect in shouldOverrideUrlLoading
-				if (!reportedRedirect && SHOULD_OVERRIDE.matcher(line).find()) {
+				// Open redirect in shouldOverrideUrlLoading. PER-LINE (58th dim): every override that loads a
+				// new URL reports its own url_redirect.
+				if (SHOULD_OVERRIDE.matcher(line).find()) {
 					// Check if this method loads a new URL
 					boolean loadsNewUrl = false;
 					for (int j = i + 1; j < Math.min(i + 20, lines.length); j++) {
@@ -169,19 +173,18 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 										+ "open-redirect risk; an attacker can redirect the WebView to a "
 										+ "malicious page; validate the URL host/scheme before loading"));
 						highSeverityCount++;
-						reportedRedirect = true;
 					}
 					continue;
 				}
 
-				// No whitelist in WebView class
-				if (!reportedNoWhitelist && classHasLoadUrl && !classHasWhitelist
+				// No whitelist in WebView class. PER-LINE (58th dim): every loadUrl line in a class with no
+				// whitelist reports its own url_no_whitelist.
+				if (classHasLoadUrl && !classHasWhitelist
 						&& LOAD_URL.matcher(line).find()) {
 					findings.add(finding("url_no_whitelist", "medium", fullName, i + 1,
 							"WebView loads URLs without host/scheme whitelist validation — "
 									+ "any URL can be loaded; add a whitelist check (getHost/startsWith) "
 									+ "before loadUrl()"));
-					reportedNoWhitelist = true;
 				}
 			}
 
