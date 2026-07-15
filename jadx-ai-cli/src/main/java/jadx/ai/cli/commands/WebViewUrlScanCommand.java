@@ -117,9 +117,14 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Class-level checks
-			boolean classHasLoadUrl = LOAD_URL.matcher(code).find();
-			boolean classHasUrlFromIntent = URL_FROM_INTENT.matcher(code).find();
+			// Class-level checks. LOAD_URL / URL_FROM_INTENT are CODE-sink regexes — match only OUTSIDE
+			// string literals, else a string like "webView.loadUrl(intentUrl) is dangerous" (a note/doc
+			// string) would FP url_no_whitelist (string-literal-FP family, 69th audit dim). WHITELIST /
+			// SHOULD_OVERRIDE may legitimately appear in string literals too, but they gate ABSENCE (a class
+			// HAS no whitelist / no override) — matching them inside a string would only over-count the
+			// defence, which suppresses a finding (safer direction), so they stay plain .find() for now.
+			boolean classHasLoadUrl = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, LOAD_URL);
+			boolean classHasUrlFromIntent = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, URL_FROM_INTENT);
 			boolean classHasWhitelist = WHITELIST.matcher(code).find();
 			boolean classHasShouldOverride = SHOULD_OVERRIDE.matcher(code).find();
 
@@ -144,8 +149,9 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 				// URL from Intent loaded into WebView. PER-LINE (58th dim): every loadUrl(intentUrl) line
 				// reports its own url_from_intent — multiple sinks in one class are independent. NO `continue`
 				// (50th dim): fall through to url_no_whitelist so the same loadUrl line surfaces BOTH
-				// (high URL-from-Intent source risk + medium no-whitelist guard).
-				if (LOAD_URL.matcher(line).find() && classHasUrlFromIntent) {
+				// (high URL-from-Intent source risk + medium no-whitelist guard). loadUrl( matched OUTSIDE
+				// string literals (69th dim) — a string literal mentioning "loadUrl(" is not a real sink.
+				if (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, LOAD_URL) && classHasUrlFromIntent) {
 					findings.add(finding("url_from_intent", "high", fullName, i + 1,
 							"WebView.loadUrl() with URL from Intent extra/data — an attacker controls "
 									+ "the URL via deep link or exported activity; add URL whitelist validation "
@@ -178,9 +184,9 @@ public class WebViewUrlScanCommand extends AbstractCommand {
 				}
 
 				// No whitelist in WebView class. PER-LINE (58th dim): every loadUrl line in a class with no
-				// whitelist reports its own url_no_whitelist.
+				// whitelist reports its own url_no_whitelist. loadUrl( matched OUTSIDE string literals (69th).
 				if (classHasLoadUrl && !classHasWhitelist
-						&& LOAD_URL.matcher(line).find()) {
+						&& jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, LOAD_URL)) {
 					findings.add(finding("url_no_whitelist", "medium", fullName, i + 1,
 							"WebView loads URLs without host/scheme whitelist validation — "
 									+ "any URL can be loaded; add a whitelist check (getHost/startsWith) "

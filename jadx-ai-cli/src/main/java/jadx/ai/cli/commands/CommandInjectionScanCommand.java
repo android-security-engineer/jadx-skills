@@ -174,47 +174,11 @@ public class CommandInjectionScanCommand extends AbstractCommand {
 	 * Verified vs real javac→d8→jadx: a class that only mentions {@code Runtime.exec()} inside string literals
 	 * (no real call) was reported {@code process_exec/info} on those string lines (FP, 68th audit dim); a class
 	 * with a real {@code Runtime.getRuntime().exec(cmd)} still matches because {@code .exec(} sits in CODE,
-	 * not inside a string. The walker only tests CODE spans (the text between string literals); string-literal
-	 * CONTENT is never tested. Toggles in-string state on unescaped {@code "} (handling {@code \"} escapes);
-	 * char literals ({@code '"'}) are not tracked (rare for sink tokens, and a {@code '} inside a string is just
-	 * data). Package-private for testing.
+	 * not inside a string. Delegates to {@link jadx.ai.cli.util.CodeScanUtil} (shared across scanners).
+	 * Package-private for testing.
 	 */
 	static boolean sinkOutsideStringLiteral(String line, Pattern pattern) {
-		if (line == null || pattern == null) {
-			return false;
-		}
-		java.util.regex.Matcher m = pattern.matcher(line);
-		boolean inString = false;
-		boolean escaped = false;
-		// codeStart = start of the current CODE span (text not inside a string literal). String-literal
-		// content between codeStart..quotePos is the CODE before the string opens, NOT the string itself.
-		int codeStart = 0;
-		for (int i = 0; i < line.length(); i++) {
-			char c = line.charAt(i);
-			if (inString) {
-				if (escaped) {
-					escaped = false;
-				} else if (c == '\\') {
-					escaped = true;
-				} else if (c == '"') {
-					// Closing quote — the code resumes after it. (Do NOT test the string content.)
-					inString = false;
-					codeStart = i + 1;
-				}
-			} else if (c == '"') {
-				// Opening quote — test the CODE span up to it, then enter the string.
-				if (m.region(codeStart, i).find()) {
-					return true;
-				}
-				inString = true;
-				escaped = false;
-			}
-		}
-		// Tail CODE span after the last string literal (or the whole line if no strings).
-		if (!inString && m.region(codeStart, line.length()).find()) {
-			return true;
-		}
-		return false;
+		return jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern);
 	}
 
 	private static Map<String, Object> finding(String cls, int line, String kind, String severity, String detail) {
