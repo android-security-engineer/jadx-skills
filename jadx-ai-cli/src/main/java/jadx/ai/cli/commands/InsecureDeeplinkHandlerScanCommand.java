@@ -272,6 +272,27 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 					continue;
 				}
 
+				// Class-scoped deeplink_auth_decision: first AUTH_DECISION_SINK line of a class that
+				// takes a deep-link URI. Checked BEFORE the sink block (43rd audit dim): jadx keeps an
+				// inline sink+auth-decision expression on ONE line (verified vs real javac→d8→jadx:
+				// `new WebView(this).loadUrl(this.role.equals("admin") ? a : b)` — loadUrl + role.equals
+				// co-resident). The old sink block's trailing `continue` let the sink kind preempt the
+				// auth-decision on that same line — a silent HIGH FN (privilege escalation). Auth-decision
+				// and the sink (sql/webview/class-load) are orthogonal axes (escalation vs
+				// injection/XSS), so both must fire on a co-resident line. Reported here with its own
+				// `reportedAuthDecision` dedup; NO `continue` so the sink block below still runs on the
+				// same line and reports the sink kind.
+				if (!reportedAuthDecision
+						&& deeplinkAuthDecisionSignal(classHasDeepLinkSource, line)) {
+					findings.add(finding("deeplink_auth_decision", "high", fullName, i + 1,
+							"Deep-link parameter used for auth decision — privilege escalation "
+									+ "via crafted URL parameters; never trust URL data for auth, "
+									+ "verify against server-side state"));
+					reportedAuthDecision = true;
+					reportedKinds.add("deeplink_auth_decision");
+					highSeverityCount++;
+				}
+
 				// Class-scoped deeplink sinks (sql / webview / class-load): the first matching sink
 				// line of a class that takes a deep-link URI. Covers both the same-line (method-chain)
 				// and the cross-line (Uri u = getData(); webView.loadUrl(u.toString())) forms.
@@ -299,23 +320,6 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 						reportedKinds.add("deeplink_class_loading");
 						highSeverityCount++;
 					}
-					continue;
-				}
-
-				// Class-scoped deeplink_auth_decision: first AUTH_DECISION_SINK line of a class that
-				// takes a deep-link URI. Covers the cross-line form jadx emits — the keyword lives on
-				// the decision line, not the URI-extraction line:
-				//   String role = uri.getQueryParameter("role");  // source line, no auth keyword
-				//   if (role.equals("admin")) { grantAdmin(); }   // sink line, the auth decision
-				if (!reportedAuthDecision
-						&& deeplinkAuthDecisionSignal(classHasDeepLinkSource, line)) {
-					findings.add(finding("deeplink_auth_decision", "high", fullName, i + 1,
-							"Deep-link parameter used for auth decision — privilege escalation "
-									+ "via crafted URL parameters; never trust URL data for auth, "
-									+ "verify against server-side state"));
-					reportedAuthDecision = true;
-					reportedKinds.add("deeplink_auth_decision");
-					highSeverityCount++;
 					continue;
 				}
 
