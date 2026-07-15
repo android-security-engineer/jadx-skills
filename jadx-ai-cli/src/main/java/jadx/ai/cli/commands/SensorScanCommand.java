@@ -77,8 +77,25 @@ public class SensorScanCommand extends AbstractCommand {
 	/** A {@code getDefaultSensor(<typeInt>)} call — the decompiled form of {@code getDefaultSensor(Sensor.TYPE_*)}. Package-private for testing. */
 	static final Pattern SENSOR_TYPE_CALL = Pattern.compile("getDefaultSensor\\s*\\(\\s*(\\d+)\\b");
 
+	/**
+	 * A REAL {@code registerListener(} / {@code unregisterListener(} method call — CODE-sink, matched
+	 * OUTSIDE string literals. Package-private for testing (72nd audit dim). The old always-on gate was
+	 * {@code code.contains("registerListener") && !code.contains("unregisterListener")} — bare substring
+	 * matches that ALSO matched a string literal like
+	 * {@code "TODO: call unregisterListener() in onPause"} (verified vs real javac→d8→jadx: jadx preserves
+	 * string-literal values), setting {@code !contains=false} and SILENTLY SWALLOWING the real always-on
+	 * leak signal {@code hasAlwaysOn} (FALSE-NEGATIVE — a string-literal mention of the method name hid a
+	 * real register-without-unregister sensor leak, same shape as {@code classHasIvSpec} 71st dim).
+	 */
+	static final Pattern REGISTER_LISTENER_SINK = Pattern.compile("(?<!un)registerListener\\s*\\(");
+	static final Pattern UNREGISTER_LISTENER_SINK = Pattern.compile("unregisterListener\\s*\\(");
+
 	private static final List<Rule> RULES = List.of(
-			new Rule("registerListener\\s*\\(",
+			// (?<!un) — `registerListener` is a substring of `unregisterListener`, so a bare
+			// `registerListener\s*\(` FP-matches `this.sm.unregisterListener(this)` (verified vs real
+			// javac→d8→jadx: a class that registers AND unregisters reported 2 sensor_register_listener
+			// findings, one on the unregister line). The negative lookbehind excludes the unregister form.
+			new Rule("(?<!un)registerListener\\s*\\(",
 					"sensor_register_listener", "medium",
 					"SensorManager.registerListener — subscribes to sensor events; long-lived listeners can infer taps (accelerometer), orientation, and context without an obvious permission on many devices"),
 			// Motion sensors: TYPE_ACCELEROMETER(1)/TYPE_GYROSCOPE(4)/TYPE_LINEAR_ACCELERATION(10)/TYPE_GRAVITY(9),
@@ -155,8 +172,14 @@ public class SensorScanCommand extends AbstractCommand {
 				}
 			}
 			// Always-on heuristic: a sensor listener registered in onResume/onCreate without
-			// a matching unregister in onPause/onStop — cheap text signal.
-			if (code.contains("registerListener") && !code.contains("unregisterListener")) {
+			// a matching unregister in onPause/onStop — cheap text signal. registerListener /
+			// unregisterListener matched as REAL method calls OUTSIDE string literals (72nd audit dim):
+			// the old code.contains("unregisterListener") bare-substring gate ALSO matched a string
+			// literal like "TODO: call unregisterListener() in onPause" (jadx preserves string-literal
+			// values), which set !contains=false and SILENTLY SWALLOWED a real always-on leak
+			// (FALSE-NEGATIVE, same shape as classHasIvSpec 71st dim).
+			if (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, REGISTER_LISTENER_SINK)
+					&& !jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, UNREGISTER_LISTENER_SINK)) {
 				hasAlwaysOn = true;
 			}
 
