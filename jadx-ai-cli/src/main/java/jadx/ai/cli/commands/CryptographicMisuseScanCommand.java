@@ -79,6 +79,17 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 			"Cipher\\.getInstance\\s*\\(\\s*\"AES/CBC|Cipher\\.getInstance\\s*\\(\\s*\"DES/CBC|"
 					+ "Cipher\\.getInstance\\s*\\(\\s*\"Blowfish/CBC");
 	/**
+	 * A REAL {@code new IvParameterSpec(}/ {@code new GCMParameterSpec(} call — CODE-sink, matched
+	 * OUTSIDE string literals. Package-private for testing (71st audit dim). The old gate was
+	 * {@code code.contains("IvParameterSpec")} — a bare substring match that ALSO matched a string
+	 * literal like {@code "TODO: add IvParameterSpec with random IV"} (verified vs real javac→d8→jadx:
+	 * jadx preserves string-literal values), setting {@code classHasIvSpec=true} and SILENTLY SWALLOWING
+	 * a real {@code no_iv_specified} finding (FALSE-NEGATIVE — a string-literal mention of the class
+	 * name hid a real CBC-without-IV defect). This CODE-sink form matches only a real construction call.
+	 */
+	static final Pattern IV_GCM_SPEC_CALL = Pattern.compile(
+			"new\\s+IvParameterSpec\\s*\\(|new\\s+GCMParameterSpec\\s*\\(");
+	/**
 	 * MD5 used for a security purpose. Was a FALSE-POSITIVE AMPLIFIER: the {@code MD5.*password}/
 	 * {@code MD5.*hash}/{@code MD5.*verify}/{@code MD5.*check} arms paired the token {@code MD5} with
 	 * arbitrary same-line substrings, so a comment ({@code // MD5 is broken - never hash passwords})
@@ -256,9 +267,15 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Class-level: check if CBC mode without IvParameterSpec
+			// Class-level: check if CBC mode without IvParameterSpec. classHasIvSpec must be a REAL
+			// construction call (new IvParameterSpec(/new GCMParameterSpec() matched OUTSIDE string
+			// literals — 71st audit dim): the old code.contains("IvParameterSpec") bare-substring gate
+			// also matched a string literal like "TODO: add IvParameterSpec with random IV" (jadx preserves
+			// string-literal values), setting classHasIvSpec=true and SILENTLY SWALLOWING a real
+			// no_iv_specified finding (FALSE-NEGATIVE — a string-literal mention of the class name hid a
+			// real CBC-without-IV defect, verified vs real javac→d8→jadx).
 			boolean classHasCbcCipher = NO_IV.matcher(code).find();
-			boolean classHasIvSpec = code.contains("IvParameterSpec") || code.contains("GCMParameterSpec");
+			boolean classHasIvSpec = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, IV_GCM_SPEC_CALL);
 
 			// Per-line rule detection (first-match-wins, ONE/class per kind)
 			TreeSet<String> reportedKinds = new TreeSet<>();
