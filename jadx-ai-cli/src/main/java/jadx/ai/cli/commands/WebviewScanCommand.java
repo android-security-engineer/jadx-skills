@@ -90,65 +90,103 @@ public class WebviewScanCommand extends AbstractCommand {
 	 * {@code loadUrl("javascript:...")} — the WebView loads a {@code javascript:} URL, i.e. directly
 	 * injects and runs a script string in the loaded page's origin (script injection / UXSS). The
 	 * cleartext-load rules only covered the {@code http://} scheme; the {@code javascript:} scheme — the
-	 * most common WebView JS-injection surface — was missed. Package-private for testing.
+	 * most common WebView JS-injection surface — was missed. Package-private for testing. STAYS codeSink=false:
+	 * it keys on the string-literal VALUE {@code "javascript:} (verified vs real javac→d8→jadx: a real
+	 * {@code webView.loadUrl("javascript:alert(1)")} decompiles with {@code "javascript:} INSIDE the string
+	 * literal) — stripping strings would FN a real js-injection load (82nd audit dim).
 	 */
 	static final Pattern JS_LOAD_URL = Pattern.compile("loadUrl\\s*\\(\\s*\"javascript:");
 
-	// Each rule: a single-line pattern, a kind, a severity, and a human detail.
+	// Each rule: a single-line pattern, a kind, a severity, a human detail, and a codeSink flag.
 	private static final class Rule {
 		final Pattern pattern;
 		final String kind;
 		final String severity;
 		final String detail;
-
+		/** True if this rule's arms are CODE-form tokens (method calls w/ {@code true}/{@code 0} args,
+		 *  identifiers) that must be matched OUTSIDE string literals (82nd audit dim). False for rules that
+		 *  key on a string-literal VALUE (e.g. {@code "http://}, {@code "javascript:} — the URL/scheme is the
+		 *  string being loaded) — those must keep a plain {@code find()} because stripping strings would
+		 *  swallow the real match (FN). */
+		final boolean codeSink;
 		Rule(Pattern pattern, String kind, String severity, String detail) {
+			this(pattern, kind, severity, detail, false);
+		}
+		Rule(Pattern pattern, String kind, String severity, String detail, boolean codeSink) {
 			this.pattern = pattern;
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
+			this.codeSink = codeSink;
 		}
-
 		Rule(String regex, String kind, String severity, String detail) {
-			this(Pattern.compile(regex), kind, severity, detail);
+			this(Pattern.compile(regex), kind, severity, detail, false);
+		}
+		Rule(String regex, String kind, String severity, String detail, boolean codeSink) {
+			this(Pattern.compile(regex), kind, severity, detail, codeSink);
+		}
+		/** True if this rule fires on {@code line}. codeSink rules match CODE spans only (string literals
+		 *  excluded); string-VALUE rules match the whole line. */
+		boolean matches(String line) {
+			return codeSink
+					? jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern)
+					: pattern.matcher(line).find();
 		}
 	}
 
 	private static final List<Rule> RULES = List.of(
+			// The 9 CODE-form rules (82nd audit dim): every arm is a method call w/ a literal true/0 arg or an
+			// identifier — matched OUTSIDE string literals (codeSink=true). A doc string like
+			// "do not call addJavascriptInterface(obj, name)" FP'd js_interface/high on the string-literal
+			// line; routing through sinkOutsideStringLiteral drops the FP while a real call (in CODE) still
+			// fires. Verified vs real javac→d8→jadx probe/ctrl/TP E2E.
 			new Rule("setAllowUniversalAccessFromFileURLs\\s*\\(\\s*true\\s*\\)", "universal_file_access", "high",
-					"setAllowUniversalAccessFromFileURLs(true) — file:// content gets universal cross-origin access (UXSS)"),
+					"setAllowUniversalAccessFromFileURLs(true) — file:// content gets universal cross-origin access (UXSS)",
+					true),
 			new Rule("setAllowFileAccessFromFileURLs\\s*\\(\\s*true\\s*\\)", "file_url_access", "high",
-					"setAllowFileAccessFromFileURLs(true) — file:// content can read other local files"),
+					"setAllowFileAccessFromFileURLs(true) — file:// content can read other local files", true),
 			new Rule("setAllowFileAccess\\s*\\(\\s*true\\s*\\)", "file_access", "medium",
-					"setAllowFileAccess(true) — WebView can load file:// URLs"),
+					"setAllowFileAccess(true) — WebView can load file:// URLs", true),
 			new Rule("setAllowContentAccess\\s*\\(\\s*true\\s*\\)", "content_access", "low",
-					"setAllowContentAccess(true) — WebView can load content:// URLs"),
+					"setAllowContentAccess(true) — WebView can load content:// URLs", true),
 			new Rule("addJavascriptInterface\\s*\\(", "js_interface", "high",
-					"addJavascriptInterface(...) — exposes a Java object to JavaScript (RCE risk, esp. pre-API17)"),
+					"addJavascriptInterface(...) — exposes a Java object to JavaScript (RCE risk, esp. pre-API17)",
+					true),
 			new Rule(WEB_MESSAGE_LISTENER, "web_message_listener", "medium",
 					"WebMessageListener / addWebMessageListener — modern two-way JS bridge (the post-API-23 " +
 							"replacement for addJavascriptInterface); bypasses the js_interface rule. Verify " +
-							"allowedOriginRules / isOriginAllowed — an unverified origin lets any page call native methods"),
+							"allowedOriginRules / isOriginAllowed — an unverified origin lets any page call native methods",
+					true),
 			new Rule(THIRD_PARTY_COOKIE, "third_party_cookie", "high",
 					"setAcceptThirdPartyCookies(true) / setAcceptCookie(true) — WebView accepts (third-party) " +
 							"cookies; combined with CookieManager.getCookie a malicious/injected page can exfiltrate " +
-							"the host app's session cookies (incl. httpOnly http cookies) — account takeover (CWE-1004)"),
+							"the host app's session cookies (incl. httpOnly http cookies) — account takeover (CWE-1004)",
+					true),
 			new Rule(COOKIE_READ, "cookie_read", "medium",
 					"CookieManager.getInstance().getCookie(...) — reads the WebView cookie jar; if cookies are " +
 							"exposed to untrusted web content (JS enabled, third-party cookies accepted) the session " +
-							"can be stolen. Review where the returned cookie string is sent"),
+							"can be stolen. Review where the returned cookie string is sent", true),
 			new Rule("setJavaScriptEnabled\\s*\\(\\s*true\\s*\\)", "javascript_enabled", "info",
-					"setJavaScriptEnabled(true) — JS execution enabled (risk multiplier for the findings above)"),
+					"setJavaScriptEnabled(true) — JS execution enabled (risk multiplier for the findings above)",
+					true),
 			new Rule(MIXED_CONTENT_ALWAYS_ALLOW, "mixed_content", "high",
 					"setMixedContentMode(MIXED_CONTENT_ALWAYS_ALLOW) — https pages may load http resources (MITM). "
 							+ "Note: the MIXED_CONTENT_ALWAYS_ALLOW constant compiles to literal 0, so jadx emits "
-							+ "setMixedContentMode(0)"),
+							+ "setMixedContentMode(0)", true),
 			new Rule(JS_LOAD_URL, "js_loadurl", "medium",
 					"loadUrl(\"javascript:...\") — WebView loads a javascript: URL, directly injecting and running "
 							+ "a script string in the loaded page's origin (script injection / UXSS)"),
 			new Rule("setWebContentsDebuggingEnabled\\s*\\(\\s*true\\s*\\)", "webview_debug", "medium",
-					"setWebContentsDebuggingEnabled(true) — remote WebView debugging enabled"),
+					"setWebContentsDebuggingEnabled(true) — remote WebView debugging enabled", true),
 			new Rule("setSavePassword\\s*\\(\\s*true\\s*\\)", "save_password", "medium",
-					"setSavePassword(true) — deprecated insecure WebView credential storage"),
+					"setSavePassword(true) — deprecated insecure WebView credential storage", true),
+			// The 3 string-VALUE rules STAY codeSink=false: they key on the URL/scheme string-literal VALUE
+			// ("http://, "javascript:) being loaded — the match lives INSIDE the string literal of a real call.
+			// Stripping strings would FN a real cleartext/js load (verified vs real javac→d8→jadx: a real
+			// webView.loadUrl("http://example.com") decompiles with "http:// INSIDE the string literal; TP fires
+			// via plain find, would FN via sinkOutsideStrings). The doc-string FP does NOT arise for these:
+			// a sink nested in an outer string has its inner " escaped to \", which breaks the regex's
+			// required " (verified — FpFn2 DOC10/DOC11 did NOT fire cleartext_load/js_loadurl).
 			new Rule("loadUrl\\s*\\(\\s*\"http://", "cleartext_load", "medium",
 					"loadUrl(\"http://...\") — WebView loads cleartext content"),
 			new Rule("loadData(WithBaseURL)?\\s*\\([^)]*http://", "cleartext_load", "low",
@@ -220,8 +258,7 @@ public class WebviewScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				for (Rule rule : RULES) {
-					Matcher m = rule.pattern.matcher(line);
-					if (m.find()) {
+					if (rule.matches(line)) {
 						if ("javascript_enabled".equals(rule.kind)) {
 							sawJsEnabled = true;
 						}
