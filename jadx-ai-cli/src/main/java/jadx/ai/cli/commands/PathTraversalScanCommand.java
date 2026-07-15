@@ -32,9 +32,11 @@ import jadx.api.JavaClass;
  *   <li>A literal {@code ../} path segment in code — low (smell / possible traversal payload).</li>
  * </ul>
  *
- * <p>Per-class suppression: a {@code getCanonicalPath()}/{@code getCanonicalFile()} (or a
- * {@code startsWith} prefix check) anywhere in the class is treated as a validation guard and drops
- * the high-severity zip/untrusted findings to avoid false positives on code that does validate.
+ * <p>Per-class suppression: a {@code getCanonicalPath()}/{@code getCanonicalFile()}/{@code toRealPath()}
+ * /{@code normalize()} anywhere in the class is treated as a validation guard and drops the high-severity
+ * zip/untrusted findings to avoid false positives on code that does validate. A bare {@code .startsWith(}
+ * is intentionally NOT a guard — it is routing logic, not path canonicalisation (49th audit dim; same
+ * fix as the 42nd-dim {@code ExportedProviderScanCommand.CANONICAL_GUARD}).
  *
  * Returns {@code {findings:[{kind,severity,className,lineNumber,detail}], count, highSeverityCount,
  * zipSlipCount, truncated}}.
@@ -59,9 +61,15 @@ public class PathTraversalScanCommand extends AbstractCommand {
 
 	private static final Pattern ENTRY_NAME = Pattern.compile("\\.getName\\s*\\(");
 
-	/** A canonicalisation / prefix guard anywhere in the class suppresses the high findings. */
+	/** A canonicalisation guard anywhere in the class suppresses the high findings. Only the REAL
+	 *  canonicalisation APIs — a bare {@code .startsWith(} is intentionally NOT a guard (49th audit dim):
+	 *  an unrelated {@code str.startsWith("default_channel")} on a routing line matched the old arm and
+	 *  made {@code hasGuard=true}, suppressing {@code path_traversal}/high for a class that read an
+	 *  untrusted path straight into {@code new File(...)} (verified vs real javac→d8→jadx). Same defect
+	 *  family as the 42nd-dim {@code ExportedProviderScanCommand.CANONICAL_GUARD} {@code .startsWith(}
+	 *  removal. {@code .startsWith(} on an authority/host is routing logic, not path canonicalisation. */
 	static final Pattern CANONICAL_GUARD = Pattern.compile(
-			"getCanonicalPath\\s*\\(|getCanonicalFile\\s*\\(|toRealPath\\s*\\(|normalize\\s*\\(\\s*\\)|\\.startsWith\\s*\\(");
+			"getCanonicalPath\\s*\\(|getCanonicalFile\\s*\\(|toRealPath\\s*\\(|normalize\\s*\\(\\s*\\)");
 
 	/** File-system sinks that consume a path/name. */
 	private static final Pattern FILE_SINK = Pattern.compile(
