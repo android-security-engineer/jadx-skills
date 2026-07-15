@@ -143,7 +143,12 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 			// Class-level checks
 			// hasFlagSecure uses the REAL setFlags/addFlags application, not the bare FLAG_SECURE literal —
 			// a comment or a mask-only setFlags(0, ...) mentioning FLAG_SECURE must NOT count as defended.
-			boolean classHasFlagSecure = FLAG_SECURE_ON_WINDOW.matcher(code).find()
+			// FLAG_SECURE_ON_WINDOW matched OUTSIDE string literals (78th audit dim): the bare
+			// FLAG_SECURE_ON_WINDOW.matcher(code).find() also matched a FLAG_SECURE+setFlags idiom inside a
+			// doc string (e.g. "call getWindow().setFlags(FLAG_SECURE, FLAG_SECURE) to block screenshots"),
+			// so classHasFlagSecure=true → the real flag_secure_absent/high was SWALLOWED (silent FN) AND a
+			// spurious flag_secure_set/info was reported (FP). sinkOutsideStrings tests CODE spans only.
+			boolean classHasFlagSecure = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, FLAG_SECURE_ON_WINDOW)
 				|| windowFlagsLiteralHasSecureBit(code);
 			boolean classIsActivity = ACTIVITY_MARKER.matcher(code).find();
 			boolean classHasMediaProjection = MEDIA_PROJECTION.matcher(code).find();
@@ -182,8 +187,10 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 
 				// FLAG_SECURE set on window — defence inventory (the bit-test covers the folded OR-combo,
 				// e.g. setFlags(8320, 8320) = FLAG_SECURE|FLAG_KEEP_SCREEN_ON, that the \b8192\b arm misses).
+				// FLAG_SECURE_ON_WINDOW matched OUTSIDE string literals (78th audit dim): per-line sinkOutsideStringLiteral.
 				if (!reportedFlagSecure
-						&& (FLAG_SECURE_ON_WINDOW.matcher(line).find() || windowFlagsLiteralHasSecureBit(line))) {
+						&& (jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_SECURE_ON_WINDOW)
+								|| windowFlagsLiteralHasSecureBit(line))) {
 					findings.add(finding("flag_secure_set", "info", fullName, i + 1,
 							"FLAG_SECURE set on window — screen-capture defence present; "
 									+ "screenshots and screen recordings will show a black canvas"));
@@ -234,9 +241,13 @@ public class ScreenCaptureScanCommand extends AbstractCommand {
 		if (code == null) {
 			return false;
 		}
-		java.util.regex.Matcher cm = WINDOW_FLAGS_CALL.matcher(code);
-		while (cm.find()) {
-			String call = cm.group();
+		// WINDOW_FLAGS_CALL matches matched OUTSIDE string literals (78th audit dim): the old
+		// WINDOW_FLAGS_CALL.matcher(code) loop also matched a setFlags(...) / 8192 mention inside a string
+		// literal (e.g. a doc string "call setFlags(8192, 8192) to block screenshots"), so the bit-test then
+		// found 8192 in the string content and returned true → classHasFlagSecure=true → the real
+		// flag_secure_absent/high finding was SWALLOWED (silent FN). findOutsideStrings returns ONLY code-span
+		// matches; a string-literal mention yields no calls to bit-test.
+		for (String call : jadx.ai.cli.util.CodeScanUtil.findOutsideStrings(code, WINDOW_FLAGS_CALL)) {
 			java.util.regex.Matcher im = java.util.regex.Pattern.compile("\\b0x[0-9a-fA-F]+\\b|\\b\\d+\\b").matcher(call);
 			while (im.find()) {
 				try {

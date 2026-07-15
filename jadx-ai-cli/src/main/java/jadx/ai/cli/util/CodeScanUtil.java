@@ -80,4 +80,60 @@ public final class CodeScanUtil {
 		}
 		return false;
 	}
+
+	/**
+	 * Returns the text of every {@code pattern} match that falls at a position NOT inside a double-quoted string
+	 * literal, across all lines of {@code code}. The boolean {@link #sinkOutsideStrings} answers "is there a
+	 * code-span match"; this returns WHAT matched — for detectors that must EXTRACT structure from a code-span
+	 * match (e.g. pull the integer literals out of a {@code setFlags(...)} call to bit-test the FLAG_SECURE bit),
+	 * without being fooled by the same structure mentioned inside a string literal. String-literal content is
+	 * never scanned (a doc string {@code "call setFlags(8192, 8192)"} yields no matches). Per-line, same walker
+	 * as {@link #sinkOutsideStringLiteral}; a match never spans a newline.
+	 */
+	public static java.util.List<String> findOutsideStrings(String code, Pattern pattern) {
+		java.util.List<String> hits = new java.util.ArrayList<>();
+		if (code == null || code.isEmpty() || pattern == null) {
+			return hits;
+		}
+		for (String line : code.split("\n", -1)) {
+			if (line == null || line.isEmpty()) {
+				continue;
+			}
+			java.util.regex.Matcher m = pattern.matcher(line);
+			boolean inString = false;
+			boolean escaped = false;
+			int codeStart = 0;
+			for (int i = 0; i < line.length(); i++) {
+				char c = line.charAt(i);
+				if (inString) {
+					if (escaped) {
+						escaped = false;
+					} else if (c == '\\') {
+						escaped = true;
+					} else if (c == '"') {
+						inString = false;
+						codeStart = i + 1;
+					}
+				} else if (c == '"') {
+					collectRegion(hits, m, codeStart, i);
+					inString = true;
+					escaped = false;
+				}
+			}
+			if (!inString) {
+				collectRegion(hits, m, codeStart, line.length());
+			}
+		}
+		return hits;
+	}
+
+	private static void collectRegion(java.util.List<String> hits, java.util.regex.Matcher m, int start, int end) {
+		if (start >= end) {
+			return;
+		}
+		java.util.regex.Matcher region = m.region(start, end);
+		while (region.find()) {
+			hits.add(region.group());
+		}
+	}
 }
