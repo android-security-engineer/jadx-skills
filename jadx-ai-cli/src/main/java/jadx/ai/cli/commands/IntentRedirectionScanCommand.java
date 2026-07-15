@@ -154,20 +154,27 @@ public class IntentRedirectionScanCommand extends AbstractCommand {
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
-				if (PARSE_URI.matcher(line).find()) {
-					usesIntentParseUri = true;
-					findings.add(finding("unsafe_intent_parse", "medium", fullName, i + 1,
-							"Intent.parseUri() on untrusted data builds an Intent whose component/flags are attacker-controlled — validate the resolved target and strip GRANT/component before launching"));
-					continue;
-				}
-
+				// Class-scoped intent_redirection (high) ... Checked BEFORE the parseUri branch (47th audit
+				// dim). jadx keeps an inline `ctx.startActivity(Intent.parseUri(uri, 1))` chain on ONE
+				// line (verified vs real javac→d8→jadx); that line matches BOTH PARSE_URI and LAUNCH_SINK.
+				// The old order ran PARSE_URI first with a `continue`, so the single-line chain form
+				// reported only unsafe_intent_parse/medium and SILENTLY DROPPED intent_redirection/high —
+				// a silent HIGH FN (CWE-927 confused-deputy redirection via parseUri+launch on one line).
+				// intent_redirection and unsafe_intent_parse are ORTHOGONAL (launch-redirection vs
+				// parse-risk), so the high check runs first with NO `continue`, letting the parseUri
+				// branch still fire on the same line. ONE/class for the high kind (reportedRedirect).
 				if (classLaunches && !reportedRedirect && LAUNCH_SINK.matcher(line).find()) {
 					findings.add(finding("intent_redirection", "high", fullName, i + 1,
 							"Class extracts a nested Intent from an incoming Intent and launches an Intent — confused-deputy redirection (CWE-927); a malicious app can reach this app's non-exported components. Verify the forwarded Intent is not the extracted one, or check its component/package"));
 					highSeverityCount++;
 					reportedRedirect = true;
 					redirectionClasses++;
-					continue;
+				}
+
+				if (PARSE_URI.matcher(line).find()) {
+					usesIntentParseUri = true;
+					findings.add(finding("unsafe_intent_parse", "medium", fullName, i + 1,
+							"Intent.parseUri() on untrusted data builds an Intent whose component/flags are attacker-controlled — validate the resolved target and strip GRANT/component before launching"));
 				}
 
 				// PendingIntent-wrapping redirection: a class that extracts a nested Intent AND builds a
