@@ -54,11 +54,31 @@ public class FirebaseScanCommand extends AbstractCommand {
 		final Pattern pattern;
 		final String category;
 		final String detail;
-
+		/** True if this rule's arms are CODE-form tokens (class-name identifiers) that must be matched OUTSIDE
+		 *  string literals (84th audit dim). False (default) for rules that key on a string-literal VALUE (a
+		 *  URL / gs:// bucket / AIza key / mobilesdk id — these are VALUES that decompile INSIDE a string
+		 *  literal, so stripping strings would FN a real finding). */
+		final boolean codeSink;
 		Rule(String regex, String category, String detail) {
+			this(regex, category, detail, false);
+		}
+		Rule(String regex, String category, String detail, boolean codeSink) {
 			this.pattern = Pattern.compile(regex);
 			this.category = category;
 			this.detail = detail;
+			this.codeSink = codeSink;
+		}
+		/** Find this rule's match on {@code line}. codeSink rules match CODE spans only (string literals
+		 *  excluded, returning null if the only match is inside a string); string-VALUE rules match the whole
+		 *  line and return the first match (for group extraction). */
+		Matcher match(String line) {
+			if (codeSink) {
+				if (!jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, pattern)) {
+					return null;
+				}
+			}
+			Matcher m = pattern.matcher(line);
+			return m.find() ? m : null;
 		}
 	}
 
@@ -95,7 +115,14 @@ public class FirebaseScanCommand extends AbstractCommand {
 					"Firebase mobilesdk app id (1:NN:android:HH) — identifies the Firebase project"),
 			new Rule("(FirebaseDatabase|FirebaseFirestore|FirebaseStorage|FirebaseAuth|FirebaseMessaging|FirebaseRemoteConfig|FirebaseAnalytics|FirebaseCrashlytics|FirebaseFunctions|FirebaseInstanceId|FirebaseApp)",
 					"firebase_product",
-					"Initialises/uses a Firebase product"));
+					"Initialises/uses a Firebase product",
+					// codeSink=true (84th audit dim): the product class names are CODE-form identifiers — a real
+					// Firebase product is used via a type ref / new X() / X.getInstance() in CODE, NEVER via a
+					// string literal. A doc string like "This helper wraps FirebaseDatabase calls" (preserved
+					// verbatim by jadx) FP'd firebase_product + polluted the products inventory with a spurious
+					// entry. Matched OUTSIDE string literals; rules 1-4 stay plain find (they key on URL/key/id
+					// string-literal VALUES — stripping strings would FN a real String dbUrl="https://…").
+					true));
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
@@ -181,8 +208,8 @@ public class FirebaseScanCommand extends AbstractCommand {
 		for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 			String line = lines[i];
 			for (Rule r : RULES) {
-				Matcher m = r.pattern.matcher(line);
-				if (!m.find()) {
+				Matcher m = r.match(line);
+				if (m == null) {
 					continue;
 				}
 				String value = m.groupCount() >= 1 && m.group(1) != null ? m.group(1) : m.group(0);
