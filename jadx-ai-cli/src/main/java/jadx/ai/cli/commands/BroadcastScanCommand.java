@@ -117,8 +117,8 @@ public class BroadcastScanCommand extends AbstractCommand {
 			"(?i)putExtra\\s*\\(\\s*\"(?:password|passwd|pwd|secret|credential|apiKey|api_key|accessToken|refreshToken|authToken|sessionToken)\"[\\s\\S]*?sendBroadcast\\s*\\(",
 			Pattern.DOTALL);
 	private static final Pattern DYNAMIC_RECEIVER = Pattern.compile(
-			"registerReceiver\\s*\\(|registerReceiver\\s*\\(\\s*this|"
-					+ "registerReceiver\\s*\\(\\s*receiver");
+			"(?<!un)registerReceiver\\s*\\(|(?<!un)registerReceiver\\s*\\(\\s*this|"
+					+ "(?<!un)registerReceiver\\s*\\(\\s*receiver");
 	private static final Pattern LOCAL_BROADCAST = Pattern.compile(
 			"LocalBroadcastManager|localBroadcastManager|"
 					+ "LocalBroadcastManager\\.getInstance");

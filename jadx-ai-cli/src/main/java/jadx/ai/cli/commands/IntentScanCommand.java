@@ -81,7 +81,7 @@ public class IntentScanCommand extends AbstractCommand {
 					"Sticky broadcast — deprecated, no access control; any app can read the broadcast data"),
 			new Rule("sendBroadcast\\s*\\(|sendOrderedBroadcast\\s*\\(", "implicit_broadcast", "low",
 					"Broadcast send — if the Intent is implicit and no receiverPermission is supplied, data leaks to any receiver"),
-			new Rule("registerReceiver\\s*\\(", "dynamic_receiver", "low",
+			new Rule("(?<!un)registerReceiver\\s*\\(", "dynamic_receiver", "low",
 					"Dynamic broadcast receiver — without RECEIVER_NOT_EXPORTED or a permission it is world-reachable"),
 			new Rule("new\\s+Intent\\s*\\(\\s*\"", "implicit_intent", "low",
 					"Implicit Intent built from an action string — ensure no sensitive extras and set a package/component when possible"),

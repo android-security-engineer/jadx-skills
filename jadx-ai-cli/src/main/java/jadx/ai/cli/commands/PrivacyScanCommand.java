@@ -101,7 +101,7 @@ public class PrivacyScanCommand extends AbstractCommand {
 			new Rule("CalendarContract|content://com\\.android\\.calendar|CallLog|content://call_log",
 					"calendar_call_log",
 					"Reads calendar events or the call log (CalendarContract / CallLog)"),
-			new Rule("SensorManager|getDefaultSensor\\s*\\(|TYPE_ACCELEROMETER|TYPE_GYROSCOPE|registerListener\\s*\\(",
+			new Rule("SensorManager|getDefaultSensor\\s*\\(|TYPE_ACCELEROMETER|TYPE_GYROSCOPE|(?<!un)registerListener\\s*\\(",
 					"sensors",
 					"Reads motion sensors (accelerometer / gyroscope) — usable for device fingerprinting and behavioural tracking; no permission required"));
 
