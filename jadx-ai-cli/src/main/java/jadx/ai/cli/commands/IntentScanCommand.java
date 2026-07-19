@@ -135,9 +135,24 @@ public class IntentScanCommand extends AbstractCommand {
 				// string-literal arg on the same line (e.g. new Intent("...FLAG_IMMUTABLE...") inline with
 				// getActivity(), verified vs real javac→d8→jadx), making immutable=true and SWALLOWING the real
 				// mutable/high finding (silent FN). sinkOutsideStringLiteral tests CODE spans only.
+				//
+				// Bit-test fallback (87th audit dim): a flags value OR-combined with other compile-time
+				// constants (FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT = 67108864 | 134217728 = 201326592) is folded
+				// by javac into a SINGLE new decimal whose value has the IMMUTABLE bit set but is neither
+				// 67108864 nor the identifier — so the FLAG_IMMUTABLE Pattern (identifier|67108864) missed it,
+				// immutable stayed false, and a PendingIntent that DOES carry FLAG_IMMUTABLE was FP'd as
+				// implicitly mutable / high (verified vs real javac→d8→jadx on PiProbe.makeImmutableOr →
+				// 201326592; intent-scan reported mutable_pending_intent/high where PendingIntentScan
+				// correctly suppressed via the SAME bit-test). Reuse PendingIntentScanCommand's
+				// flagsLiteralHasBit (parses every int literal on the line incl. 0x, AND-tests the bit) — the
+				// fix already proven on PendingIntentScanCommand (batch-31). hex literals (0x04000000) are NOT a
+				// separate FN: jadx folds them to decimal 67108864 too (verified — makeHex → 67108864, the
+				// FLAG_IMMUTABLE arm matches).
 				if (PENDING_INTENT_GET.matcher(line).find()) {
-					boolean immutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_IMMUTABLE);
-					boolean mutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_MUTABLE);
+					boolean immutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_IMMUTABLE)
+							|| PendingIntentScanCommand.flagsLiteralHasBit(line, PendingIntentScanCommand.IMMUTABLE_BIT);
+					boolean mutable = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStringLiteral(line, FLAG_MUTABLE)
+							|| PendingIntentScanCommand.flagsLiteralHasBit(line, PendingIntentScanCommand.MUTABLE_BIT);
 					if (!immutable) {
 						mutablePendingIntents++;
 						if (mutable) {
