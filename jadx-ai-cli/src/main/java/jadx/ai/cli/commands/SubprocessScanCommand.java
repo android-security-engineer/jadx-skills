@@ -61,13 +61,29 @@ public class SubprocessScanCommand extends AbstractCommand {
 					+ "su\\b|sudo\\b|sh\\s+-c|bash\\s+-c");
 
 	// Package-private for the per-kind-dedup unit test (28th audit dim) to mirror the per-line loop.
+	//
+	// 90th audit dim: String.format / .concat / StringBuilder.append arms. jadx folds a StringBuilder chain
+	// back to `+` (verified vs real javac→d8→jadx on SubProcProbe.f3 — `new StringBuilder().append("ls ")
+	// .append(dir).toString()` → `exec("ls " + dir)`), so the `.*\+` arm covers the chain form. But jadx
+	// PRESERVES `String.format("ls %s", dir)` and `"ls ".concat(dir)` verbatim (verified on f2/f4), and the
+	// old `.*\+` / `.*String` arms missed BOTH — a real command-injection vector (format-string or concat)
+	// fell through to runtime_exec/info instead of runtime_exec_user_input/high. The new arms match
+	// String.format / .concat INSIDE the exec arg (anchored on `exec\(` or `getRuntime\(\)\.exec\(` so a
+	// String.format used for logging elsewhere on the line is not a false positive — mirrors
+	// CommandInjectionScanCommand.EXEC_DYNAMIC_ARG).
 	static final Pattern RUNTIME_EXEC_USER = Pattern.compile(
 			"Runtime\\.exec\\s*\\(.*\\+|Runtime\\.exec\\s*\\(.*String|"
-					+ "getRuntime\\(\\)\\.exec\\s*\\(.*\\+");
-	private static final Pattern PROCESSBUILDER_USER = Pattern.compile(
+					+ "getRuntime\\(\\)\\.exec\\s*\\(.*\\+|"
+					+ "(?:Runtime\\.exec|getRuntime\\(\\)\\.exec)\\s*\\([^;]*?(?:String\\.format|"
+					+ "new\\s+StringBuilder|\\.(?:concat|append)\\s*\\()");
+	// Package-private so the 90th-dim test can mirror PROCESSBUILDER_USER (the concat/format arm mirrors
+	// RUNTIME_EXEC_USER).
+	static final Pattern PROCESSBUILDER_USER = Pattern.compile(
 			"ProcessBuilder\\s*\\(.*\\+|ProcessBuilder\\s*\\(.*String|"
 					+ "ProcessBuilder\\s*\\(\\s*Arrays\\.asList|"
-					+ "new\\s+ProcessBuilder\\s*\\([^)]*\\+");
+					+ "new\\s+ProcessBuilder\\s*\\([^)]*\\+|"
+					+ "new\\s+ProcessBuilder\\s*\\([^;]*?(?:String\\.format|new\\s+StringBuilder|"
+					+ "\\.(?:concat|append)\\s*\\()");
 	private static final Pattern SU_COMMAND = Pattern.compile(
 			"\"su\"|\"sudo\"|\\bsu\\b.*-c|\\bsudo\\b.*-c|"
 					+ "exec\\s*\\(\\s*\"su|Runtime.*\"su\"|"
