@@ -133,8 +133,22 @@ public class NetworkTrafficScanCommand extends AbstractCommand {
 	 * scope gate for {@link #LAMBDA_HOSTNAME_VERIFIER_TRUE} — without it the lambda pattern alone could
 	 * match an unrelated synthetic {@code lambda$..$N(){ return true; }} that has nothing to do with
 	 * hostname verification. Package-private for testing.
+	 *
+	 * <p>91st audit dim: the {@code setDefaultHostnameVerifier(} arm. {@code HttpsURLConnection
+	 * .setDefaultHostnameVerifier((h,s) -> true)} is a trust-all hostname bypass installed via the
+	 * platform default (NOT an OkHttp builder call, NOT {@code setHostnameVerifier}); jadx preserves the
+	 * {@code setDefaultHostnameVerifier(} call name verbatim (verified vs real javac→d8→jadx on
+	 * SslProbeLambda). The old gate ({@code hostnameVerifier\(|setHostnameVerifier\(}) did NOT match
+	 * {@code setDefaultHostnameVerifier(} — {@code hostnameVerifier\(} is lowercase-h (the call is
+	 * {@code ...HostnameVerifier(}, capital H, after {@code setDefault}); {@code setHostnameVerifier\(} is
+	 * {@code setHostname…}, not {@code setDefault…}. So the gate was false, {@code lambdaVerifierBypass}
+	 * was never reached, and a trust-all LAMBDA verifier installed via {@code setDefaultHostnameVerifier}
+	 * was a silent high FN (the ANON arm also missed it — the lambda's verify() body is a
+	 * {@code return X.lambda$…;} bridge, not an inline {@code return true;}). {@code setDefaultHostnameVerifier(}
+	 * is unambiguous (only a hostname-verifier installer) so adding it is FP-safe.
 	 */
-	static final Pattern HOSTNAME_VERIFIER_CALL = Pattern.compile("hostnameVerifier\\s*\\(|setHostnameVerifier\\s*\\(");
+	static final Pattern HOSTNAME_VERIFIER_CALL = Pattern.compile(
+			"hostnameVerifier\\s*\\(|setHostnameVerifier\\s*\\(|setDefaultHostnameVerifier\\s*\\(");
 	/**
 	 * A desugared-lambda hostname verifier that always returns true. d8 lowers
 	 * {@code hostnameVerifier((h, s) -> true)} into an anonymous {@code HostnameVerifier} whose
