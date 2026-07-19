@@ -59,14 +59,15 @@ public class TokenStorageScanCommand extends AbstractCommand {
 					+ "SharedPreferences|EncryptedSharedPreferences|KeyStore|KeyPairGeneratorSpec|"
 					+ "KeyGenParameterSpec");
 
-	// Token type indicators in code
-	private static final Pattern JWT = Pattern.compile("(?i)jwt|jws|jwe|json\\.?web");
+	// Token type indicators in code. Package-private so the cross-line FN test (86th audit dim) can mirror
+	// the class-scope token-concept conjunction.
+	static final Pattern JWT = Pattern.compile("(?i)jwt|jws|jwe|json\\.?web");
 	// Package-private for the per-kind-dedup unit test (28th audit dim) to mirror the per-line loop.
 	static final Pattern OAUTH = Pattern.compile(
 			"(?i)access.?token|refresh.?token|oauth|bearer|id_token");
-	private static final Pattern SESSION = Pattern.compile(
+	static final Pattern SESSION = Pattern.compile(
 			"(?i)session.?id|session.?token|cookie|phpsessid|jsessionid|csrf|xsrf");
-	private static final Pattern AUTH_TOKEN = Pattern.compile(
+	static final Pattern AUTH_TOKEN = Pattern.compile(
 			"(?i)auth.?token|auth.?code|credential|login.?token|sign.?in.?token|api.?key");
 
 	// Insecure storage indicators
@@ -181,6 +182,13 @@ public class TokenStorageScanCommand extends AbstractCommand {
 			// oauth_token_insecure) reported only the first — a silent FN. Data-value kinds are
 			// per-occurrence. (28th audit dimension.)
 			String[] lines = code.split("\n", -1);
+			// Per-class set of token kinds already reported by the same-line per-line loop below. The
+			// cross-line fallback (86th audit dim) consults this so it ONLY fires for a kind the per-line
+			// loop missed (no double-report: a class with a same-line `putString("access_token", v)` is
+			// already reported by the per-line loop; the fallback must not re-report oauth_token_insecure
+			// at a different line). SEPARATE from reportedOnLine (per-line, keeps dim-28 per-occurrence: the
+			// SAME kind on DIFFERENT lines is still reported per-occurrence).
+			java.util.Set<String> reportedKinds = new java.util.HashSet<>();
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 
@@ -204,8 +212,62 @@ public class TokenStorageScanCommand extends AbstractCommand {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1,
 								r.detail + " (found in " + storageType + " operation)"));
 						reportedOnLine.add(r.kind);
+						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
+						}
+					}
+				}
+			}
+
+			// Cross-line token-concept ∧ insecure-storage FN (86th audit dim). jadx decompiles the canonical
+			// build-then-store idiom across two lines:
+			//   String strOptString = jSONObject.optString("access_token");   // extract line: token-concept
+			//                                                                  //   name ONLY (optString is NOT a
+			//                                                                  //   storage sink → lineHasStorage=false)
+			//   editorEdit.putString("state", strOptString);                  // store line: sink ONLY (jadx
+			//                                                                  //   renamed the local to a generic
+			//                                                                  //   name + the key is generic "state"
+			//                                                                  //   → no token-phrase arm matches)
+			// The per-line `lineHasStorage && tokenPattern` AND missed BOTH lines — a silent high FN (a real
+			// OAuth token written to plaintext SharedPreferences dropped). Recover it with a class-scope
+			// token-phrase ∧ first storage-sink line fallback, ONE/class, only for a kind the per-line loop
+			// above did NOT already report (reportedKinds check — no double-report). The token-phrase regexes
+			// require the FULL phrase (access.?token / refresh.?token / oauth / bearer / id_token / jwt /
+			// session.?id / auth.?token / credential / api.?key …), NOT a bare `token` substring — so a
+			// `TOKEN_FEATURE` identifier or a token-in-comment (javac drops source comments anyway) does NOT
+			// match and does NOT FP a UI-prefs class that happens to mention "token" (verified vs paired
+			// controls: UiPrefsCtrl with a token comment → 0; UiPrefsCtrl2 with a TOKEN_FEATURE="tokens" const
+			// → 0; neither has a token phrase). Mirrors TrustBoundaryScanCommand's external_data_sql arm
+			// (class-scope IPC_SOURCE ∧ per-line SQL sink, ONE/class).
+			if (findings.size() < limit) {
+				boolean anyTokenAtClassScope = JWT.matcher(code).find() || OAUTH.matcher(code).find()
+						|| SESSION.matcher(code).find() || AUTH_TOKEN.matcher(code).find();
+				if (anyTokenAtClassScope) {
+					for (int i = 0; i < lines.length; i++) {
+						String sl = lines[i];
+						if (SHARED_PREFS.matcher(sl).find() || PLAIN_FILE.matcher(sl).find()
+								|| DATABASE.matcher(sl).find()) {
+							// Pick the first token kind present at class scope that the per-line loop did NOT
+							// already report (RULES order: JWT, OAUTH, SESSION, AUTH_TOKEN) — ONE/class.
+							for (Rule r : RULES) {
+								if (reportedKinds.contains(r.kind)) {
+									continue;
+								}
+								if (r.tokenPattern.matcher(code).find()) {
+									String storageType = SHARED_PREFS.matcher(sl).find() ? "SharedPreferences"
+											: (PLAIN_FILE.matcher(sl).find() ? "file" : "database");
+									tokenStorageLocations.add(fullName + ":" + storageType);
+									findings.add(finding(r.kind, r.severity, fullName, i + 1,
+											r.detail + " (found in " + storageType
+													+ " operation — token concept referenced elsewhere in class)"));
+									if ("high".equals(r.severity)) {
+										highSeverityCount++;
+									}
+									break; // ONE/class
+								}
+							}
+							break; // ONE/class — first storage-sink line
 						}
 					}
 				}
