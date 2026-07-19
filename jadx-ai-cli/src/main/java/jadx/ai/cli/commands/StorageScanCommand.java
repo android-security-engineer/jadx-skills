@@ -82,11 +82,11 @@ public class StorageScanCommand extends AbstractCommand {
 			// does not match it, so `world_readable`/high was a SILENT FN on the (deprecated but still-seen
 			// in legacy malware) "world-readable + append" form. The per-line bit-test supplement below
 			// (fileModeCallHasWorldBit(line, READABLE_BIT)) covers the folded combo.
-			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:1|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:1|3)\\b|getDir\\s*\\([^,]*,\\s*(?:1|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:1|3)\\b|MODE_WORLD_READABLE", "world_readable", "high",
+			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:1|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:1|3)\\b|getPreferences\\s*\\(\\s*(?:1|3)\\b|getDir\\s*\\([^,]*,\\s*(?:1|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:1|3)\\b|MODE_WORLD_READABLE", "world_readable", "high",
 					"MODE_WORLD_READABLE — any app on the device can read this file/prefs/db (folds to 1)"),
 			// MODE_WORLD_WRITEABLE = 2; mode 2 (WRITABLE), 3 (READABLE|WRITABLE). Folded combos with MODE_APPEND:
 			// MODE_WORLD_WRITEABLE(2)|MODE_APPEND(32768) -> 32770; bit-test supplement covers it (63rd dim).
-			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:2|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:2|3)\\b|getDir\\s*\\([^,]*,\\s*(?:2|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:2|3)\\b|MODE_WORLD_WRITEABLE|MODE_WORLD_WRITABLE", "world_writable", "high",
+			new Rule("openFileOutput\\s*\\([^,]*,\\s*(?:2|3)\\b|getSharedPreferences\\s*\\([^,]*,\\s*(?:2|3)\\b|getPreferences\\s*\\(\\s*(?:2|3)\\b|getDir\\s*\\([^,]*,\\s*(?:2|3)\\b|openOrCreateDatabase\\s*\\([^,]*,\\s*(?:2|3)\\b|MODE_WORLD_WRITEABLE|MODE_WORLD_WRITABLE", "world_writable", "high",
 					"MODE_WORLD_WRITEABLE — any app on the device can overwrite this file/prefs/db (folds to 2)"),
 			new Rule("getExternalStorageDirectory\\(", "external_storage", "medium",
 					"Writes to shared external storage (world-readable on legacy, survives uninstall, outside sandbox)"),
@@ -96,7 +96,7 @@ public class StorageScanCommand extends AbstractCommand {
 					"App-specific external storage — not sandbox-protected; avoid for sensitive data"),
 			new Rule("getExternalCacheDir\\(", "external_storage", "low",
 					"External cache dir — shared storage; do not cache sensitive data here"),
-			new Rule("getSharedPreferences\\(|PreferenceManager\\.getDefaultSharedPreferences\\(", "plaintext_prefs", "info",
+			new Rule("getSharedPreferences\\(|getPreferences\\s*\\(|PreferenceManager\\.getDefaultSharedPreferences\\(", "plaintext_prefs", "info",
 					"SharedPreferences stored in plaintext — prefer EncryptedSharedPreferences for sensitive data"),
 			new Rule("openOrCreateDatabase\\(|extends\\s+SQLiteOpenHelper|SQLiteDatabase\\.openDatabase\\(", "plaintext_db", "info",
 					"Unencrypted SQLite database — prefer SQLCipher for sensitive data"),
@@ -120,11 +120,15 @@ public class StorageScanCommand extends AbstractCommand {
 	/** The {@code MODE_WORLD_WRITEABLE} bitmask (0x2). Folded {@code MODE_WORLD_WRITEABLE|MODE_APPEND} → 32770. */
 	static final long WRITEABLE_BIT = 0x2L;
 	/**
-	 * A file-mode-taking call (openFileOutput / getSharedPreferences / getDir / openOrCreateDatabase) — its
-	 * mode-argument literal is tested for the world-readable / world-writable bit. Package-private for testing.
+	 * A file-mode-taking call (openFileOutput / getSharedPreferences / getPreferences / getDir /
+	 * openOrCreateDatabase) — its mode-argument literal is tested for the world-readable / world-writable
+	 * bit. {@code Activity.getPreferences(int)} is semantically
+	 * {@code getSharedPreferences(getLocalClassName(), mode)} (92nd audit dim — installer-name-variant
+	 * family: a sibling of {@code getSharedPreferences(name, mode)} taking MODE_WORLD_READABLE = 1 that the
+	 * old alternation missed). Package-private for testing.
 	 */
 	static final Pattern FILE_MODE_CALL = Pattern.compile(
-			"(?:openFileOutput|getSharedPreferences|getDir|openOrCreateDatabase)\\s*\\([^)]*\\)");
+			"(?:openFileOutput|getSharedPreferences|getPreferences|getDir|openOrCreateDatabase)\\s*\\([^)]*\\)");
 
 	@Override
 	protected void applyArgs(Map<String, Object> args) {
