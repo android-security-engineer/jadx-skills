@@ -112,10 +112,32 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 	 * is indistinguishable to a per-line regex without data-flow), so this rule keeps the identifier /
 	 * boolean-flag arms only — it fires on source-form code or a custom {@code flagSecure} boolean, and
 	 * is best-effort for the decompiled literal form. Documented limitation, not dead code.
+	 *
+	 * <p>The {@code if\s*\(.*FLAG_SECURE} and {@code \?.*FLAG_SECURE} arms are DEAD on real decompiled
+	 * output (89th audit dim): jadx folds the {@code FLAG_SECURE} identifier to {@code 8192} (class
+	 * {@code static final int}, verified vs real javac→d8→jadx on FlagSecProbe — {@code if (z) setFlags(
+	 * FLAG_SECURE, FLAG_SECURE)} → {@code if (z) { setFlags(8192, 8192); }}; {@code return cond ?
+	 * FLAG_SECURE : 0} → {@code return z ? 8192 : 0}). So the identifier arms match NEITHER form. The
+	 * ternary-literal form {@code z ? 8192 : 0} is recovered by the class-scope
+	 * {@link #FLAG_SECURE_CONDITIONAL_LITERAL} check (gated on {@code classHasFlagSecure} — the class is
+	 * already a FLAG_SECURE user, so a {@code 8192} in a ternary here is the FLAG_SECURE bit, not an
+	 * unrelated int). The multi-line {@code if (z) { setFlags(8192, 8192); }} form STILL needs data-flow
+	 * (is the setFlags inside the if?) and remains a documented limitation.
 	 */
 	private static final Pattern FLAG_SECURE_CONDITIONAL = Pattern.compile(
 			"if\\s*\\(.*FLAG_SECURE|if\\s*\\(.*flagSecure|"
 					+ "\\?.*FLAG_SECURE|FLAG_SECURE.*\\?.*:");
+	/**
+	 * The folded-literal ternary form of conditional FLAG_SECURE (89th audit dim): jadx preserves a
+	 * ternary {@code cond ? 8192 : 0} (verified vs real javac→d8→jadx on FlagSecProbe.conditionalTernary
+	 * → {@code return z ? 8192 : 0;}) but folds the {@code FLAG_SECURE} identifier to {@code 8192}, so the
+	 * {@link #FLAG_SECURE_CONDITIONAL} {@code \?.*FLAG_SECURE} arm misses it. This Pattern matches a
+	 * ternary whose arms include the {@code 8192} literal. Used ONLY as a class-scope signal gated on
+	 * {@code classHasFlagSecure} (the class is already a FLAG_SECURE user) — a bare {@code cond ? 8192 :
+	 * 0} in an unrelated class would FP, so the gate is required. Package-private for testing.
+	 */
+	static final Pattern FLAG_SECURE_CONDITIONAL_LITERAL = Pattern.compile(
+			"\\?\\s*\\b8192\\b|:\\s*\\b8192\\b");
 	/**
 	 * A sensitive input view (password / card / pin field). The {@code setInputType(TYPE_*_PASSWORD)}
 	 * arms are interface-constant-fold dead code on decompiled output: {@code TYPE_TEXT_VARIATION_PASSWORD}
@@ -290,6 +312,33 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 						break;
 					}
 				}
+			}
+
+			// Class-scope conditional-FLAG_SECURE recovery (89th audit dim). jadx folds the FLAG_SECURE
+			// identifier to 8192, so the per-line FLAG_SECURE_CONDITIONAL identifier arms are dead on real
+			// decompiled output; but jadx PRESERVES a ternary `cond ? 8192 : 0` (verified vs real
+			// javac→d8→jadx on FlagSecProbe.conditionalTernary → `return z ? 8192 : 0;`). Recover it as a
+			// class-scope signal, gated on classHasFlagSecure (the class is already a FLAG_SECURE user, so a
+			// 8192 in a ternary here is the FLAG_SECURE bit — the gate is the FP guard: a bare
+			// `cond ? 8192 : 0` in an unrelated class would FP). ONE/class, only if the per-line loop did
+			// not already report flag_secure_conditional (reportedKinds check). The multi-line
+			// `if (z) { setFlags(8192, 8192); }` form still needs data-flow and remains a documented
+			// limitation.
+			if (findings.size() < limit
+					&& !reportedKinds.contains("flag_secure_conditional")
+					&& classHasFlagSecure
+					&& FLAG_SECURE_CONDITIONAL_LITERAL.matcher(code).find()) {
+				// Report at the first line where the ternary-literal form appears (the conditional set site).
+				int condLine = 0;
+				for (int i = 0; i < lines.length; i++) {
+					if (FLAG_SECURE_CONDITIONAL_LITERAL.matcher(lines[i]).find()) {
+						condLine = i + 1;
+						break;
+					}
+				}
+				findings.add(finding("flag_secure_conditional", "medium", fullName, condLine,
+						"FLAG_SECURE set conditionally (ternary on the 8192 literal) — may be disabled in "
+								+ "certain states; always set FLAG_SECURE for activities with sensitive content"));
 			}
 		}
 
