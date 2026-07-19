@@ -39,9 +39,32 @@ public class BluetoothScanCommand extends AbstractCommand {
 	@Option(names = { "--limit" }, description = "Maximum number of findings", defaultValue = "200")
 	protected int limit = 200;
 
-	private static final Pattern BT_MARKER = Pattern.compile(
+	// Gate: only scan classes that touch any Bluetooth concept. Includes the folded STRING-LITERAL value
+	// of Context.BLUETOOTH_SERVICE (88th audit dim): Context.BLUETOOTH_SERVICE is a `static final String`
+	// whose value is the lowercase "bluetooth", and javac folds the field reference at the call site — so
+	// jadx renders `ctx.getSystemService(Context.BLUETOOTH_SERVICE)` as `ctx.getSystemService("bluetooth")`
+	// (verified vs real javac→d8→jadx on BtProbe). Without the "bluetooth" arm, the gate missed a class
+	// that obtains its BluetoothAdapter via getSystemService("bluetooth") — a common, legal pattern — and
+	// the whole class was skipped (usesBluetooth stayed false, no bt_adapter_init finding).
+	// Package-private for testing (88th audit dim): the gate's "bluetooth" arm is the FP/FN-critical surface —
+	// a test mirrors it to assert the folded-literal form passes the gate while an unrelated literal does
+	// not pass the bt_adapter_init RULE (which requires the getSystemService( call form).
+	static final Pattern BT_MARKER = Pattern.compile(
 			"BluetoothAdapter|BluetoothGatt|BluetoothDevice|BluetoothSocket|BluetoothServerSocket|"
-					+ "BluetoothManager|BluetoothLeScanner|startLeScan|startScan|ScanCallback|android\\.bluetooth");
+					+ "BluetoothManager|BluetoothLeScanner|startLeScan|startScan|ScanCallback|android\\.bluetooth|"
+					+ "\"bluetooth\"");
+
+	// bt_adapter_init rule pattern (88th audit dim): the middle arm matches the folded STRING-LITERAL form of
+	// Context.BLUETOOTH_SERVICE — `getSystemService("bluetooth")` (javac folds the static-final-String field
+	// reference at the call site; verified vs real javac→d8→jadx on BtProbe). The old rule had only
+	// `getSystemService\s*\(.*BLUETOOTH` (the identifier arm, which matches the SOURCE form
+	// `getSystemService(Context.BLUETOOTH_SERVICE)` but NOT the folded `"bluetooth"` form — the value is
+	// lowercase, the identifier is uppercase). Package-private so a test can mirror the three arms
+	// (getDefaultAdapter identifier / folded "bluetooth" literal / BLUETOOTH identifier) and assert the
+	// folded form fires while an unrelated `"bluetooth"` log-tag literal does NOT (the rule requires the
+	// getSystemService( call form, not just the bare literal — that distinction is the FP guard).
+	static final Pattern BT_ADAPTER_INIT = Pattern.compile(
+			"BluetoothAdapter\\.getDefaultAdapter\\s*\\(|getSystemService\\s*\\(\\s*\"bluetooth\"\\s*\\)|getSystemService\\s*\\(.*BLUETOOTH");
 
 	private static final class Rule {
 		final Pattern pattern;
@@ -51,6 +74,15 @@ public class BluetoothScanCommand extends AbstractCommand {
 
 		Rule(String regex, String kind, String severity, String detail) {
 			this.pattern = Pattern.compile(regex);
+			this.kind = kind;
+			this.severity = severity;
+			this.detail = detail;
+		}
+
+		// Pattern overload — used by the bt_adapter_init rule so it can share a package-private Pattern
+		// constant (BT_ADAPTER_INIT) that a test mirrors (88th audit dim).
+		Rule(Pattern pattern, String kind, String severity, String detail) {
+			this.pattern = pattern;
 			this.kind = kind;
 			this.severity = severity;
 			this.detail = detail;
@@ -76,7 +108,7 @@ public class BluetoothScanCommand extends AbstractCommand {
 			new Rule("startDiscovery\\s*\\(|getBondedDevices\\s*\\(|getBondedDevice",
 					"bt_discovery", "low",
 					"BluetoothAdapter.startDiscovery / getBondedDevices — enumerates discoverable and already-paired devices (privacy: device fingerprint)"),
-			new Rule("BluetoothAdapter\\.getDefaultAdapter\\s*\\(|getSystemService\\s*\\(.*BLUETOOTH",
+			new Rule(BT_ADAPTER_INIT,
 					"bt_adapter_init", "low",
 					"Obtains the BluetoothAdapter — the entry point for any Bluetooth operation; corroborates an active (not just imported) Bluetooth flow"));
 
