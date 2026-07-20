@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import picocli.CommandLine.Command;
@@ -69,7 +68,10 @@ public class PermissionRequestScanCommand extends AbstractCommand {
 					+ "requestPermissions\\s*\\(\\s*activity");
 	private static final Pattern NO_RATIONALE = Pattern.compile(
 			"requestPermissions\\s*\\(");
-	private static final Pattern BROAD_GROUP = Pattern.compile(
+	// Package-private for the 99th-dim per-line-dedup test to mirror BROAD_GROUP (2 broad-group
+	// requestPermissions pairs on different lines — contacts L7 + storage L11 — must both fire; the
+	// per-class dedup that dropped the 2nd was the FN).
+	static final Pattern BROAD_GROUP = Pattern.compile(
 			"READ_CONTACTS.*WRITE_CONTACTS|WRITE_CONTACTS.*READ_CONTACTS|"
 					+ "READ_EXTERNAL_STORAGE.*WRITE_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE.*READ_EXTERNAL_STORAGE|"
 					+ "ACCESS_FINE_LOCATION.*ACCESS_COARSE_LOCATION|ACCESS_COARSE_LOCATION.*ACCESS_FINE_LOCATION|"
@@ -181,15 +183,26 @@ public class PermissionRequestScanCommand extends AbstractCommand {
 				break;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every broad-permission-group request is an independent point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first broad_permission_group in a class, so a
+			// class requesting contacts read+write in one method AND storage read+write in another reported
+			// only the first (the 2nd was silently dropped) — a silent medium FN hiding an additional
+			// over-broad permission request (99th audit dim, same family as the 28th-dim SubprocessScan +
+			// 93rd-98th-dim per-class→per-line fixes). No class-scope supplement gate here, so a per-line
+			// HashSet suffices (cleanest fix, like the 95th-dim UnsafeEncryptionScan).
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
