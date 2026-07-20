@@ -61,7 +61,9 @@ public class BroadcastScanCommand extends AbstractCommand {
 					+ "BroadcastReceiver|registerReceiver|LocalBroadcastManager|"
 					+ "onReceive|abortBroadcast|getResultData|setResultData");
 
-	private static final Pattern STICKY_BROADCAST = Pattern.compile(
+	// Package-private for the 96th-dim per-line-dedup test to mirror STICKY_BROADCAST (2 same-kind sticky
+	// broadcasts on different lines must both fire — the per-class dedup that dropped the 2nd was the FN).
+	static final Pattern STICKY_BROADCAST = Pattern.compile(
 			"sendStickyBroadcast|sendStickyOrderedBroadcast|"
 					+ "removeStickyBroadcast|STICKY_BROADCAST");
 	private static final Pattern IMPLICIT_BROADCAST = Pattern.compile(
@@ -191,14 +193,29 @@ public class BroadcastScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every broadcast sink is an independent leak/exposure point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first sticky_broadcast in a class, so a class
+			// sending TWO sticky broadcasts (each with its own sensitive extra) reported only the first (the
+			// 2nd was silently dropped) — a silent high FN hiding an additional credential leak (96th audit
+			// dim, same family as the 28th-dim SubprocessScan + 93rd-dim AdFraudScan + 94th-dim TrustBoundaryScan
+			// + 95th-dim UnsafeEncryptionScan per-class→per-line fixes). `reportedKinds` (class-scope) is
+			// still tracked so the cross-line BROADCAST_SENSITIVE_SPLIT supplement gate below
+			// (`!reportedKinds.contains("broadcast_sensitive_data")`) knows whether the per-line pass already
+			// covered the kind — that supplement fires only when per-line MISSED the cross-line form.
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
