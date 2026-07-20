@@ -89,6 +89,9 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 	static final Pattern FILE_SINK = Pattern.compile(
 			"new\\s+File\\s*\\(|ParcelFileDescriptor\\.open|openFileHelper\\s*\\(");
 	private static final Pattern OPENFILE_CTX = Pattern.compile("openFile\\s*\\(|openAssetFile\\s*\\(");
+	// NOTE: OPENFILE_CTX stays private — tests reach the method-scoped decision via the public-ish
+	// providerPathTraversalSignal + methodGuardsPath entry points (the openFile context is not asserted
+	// directly in ExportedProviderMethodScopedGuardFnTest; it is exercised end-to-end on the real dex).
 	/**
 	 * Untrusted URI-derived path input. Matched at <em>class</em> scope for path-traversal (a real
 	 * openFile reads the path segment on one line and builds the File on another). Package-private for
@@ -117,6 +120,61 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 	// is unambiguous. Both static final int, jadx folds to addFlags(1|2|3)/setFlags(1|2|3) —
 	// a DISTINCT path from grantUriPermission() (grant via Intent flag), which the surviving
 	// grantUriPermission\(/setGrantUriPermissions arms do not cover. Verified via javac->d8->jadx.
+	/**
+	 * Method-declaration line (104th audit dim, all-or-nothing class-scope guard family — same fix as the
+	 * 103rd-dim {@code PathTraversalScanCommand.METHOD_DECL}): a jadx-decompiled method signature like
+	 * {@code public ParcelFileDescriptor openFile(Uri uri, String str) throws FileNotFoundException {}.
+	 * Used to delimit method bodies so a canonical guard is only credited to a sink in the SAME method.
+	 * Package-private for testing.
+	 */
+	static final Pattern METHOD_DECL = Pattern.compile(
+			"^\\s*(?:public|private|protected|static|final|synchronized|abstract|default|native|strictfp)\\s+"
+					+ "(?:[A-Za-z_][\\w.<>\\[\\]?]*(?:\\s*<[^>]*>)?\\s+)?[A-Za-z_]\\w*\\s*\\([^)]*\\)"
+					+ "(?:\\s*throws\\s+[^{]+)?\\s*\\{\\s*$");
+
+	/**
+	 * True iff the decompiled method body enclosing {@code lines[sinkIdx]} contains a canonical guard.
+	 * Walks UP from the sink line to the enclosing method-declaration line (METHOD_DECL), then walks the
+	 * full method body (brace-depth from the decl's opening {@code {}) and returns true if ANY line matches
+	 * CANONICAL_GUARD. If no enclosing method-decl is found (sink at class-init/static block), returns
+	 * false (conservative — no guard credited, avoids FN). Mirrors the 103rd-dim
+	 * {@code PathTraversalScanCommand.methodGuardsPath} verbatim. Package-private for testing.
+	 */
+	static boolean methodGuardsPath(String[] lines, int sinkIdx) {
+		if (lines == null || sinkIdx < 0 || sinkIdx >= lines.length) {
+			return false;
+		}
+		int declIdx = -1;
+		for (int i = sinkIdx; i >= 0; i--) {
+			if (METHOD_DECL.matcher(lines[i]).matches()) {
+				declIdx = i;
+				break;
+			}
+		}
+		if (declIdx < 0) {
+			return false;
+		}
+		int depth = 0;
+		for (int i = declIdx; i < lines.length; i++) {
+			String l = lines[i];
+			for (int c = 0; c < l.length(); c++) {
+				char ch = l.charAt(c);
+				if (ch == '{') {
+					depth++;
+				} else if (ch == '}') {
+					depth--;
+				}
+			}
+			if (CANONICAL_GUARD.matcher(l).find()) {
+				return true;
+			}
+			if (i > declIdx && depth <= 0) {
+				break;
+			}
+		}
+		return false;
+	}
+
 	private static final Pattern GRANT = Pattern.compile(
 			"grantUriPermission\\s*\\(|addFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|setFlags\\s*\\(\\s*(?:1|2|3)\\s*\\)|FLAG_GRANT_(READ|WRITE)_URI_PERMISSION|setGrantUriPermissions");
 
@@ -153,10 +211,6 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 			}
 			providerClasses++;
 
-			// A canonical/normalize guard anywhere in the class suppresses the path-traversal class (the
-			// class is validating its file paths via a real canonicalisation API). Note: a bare
-			// .startsWith( is intentionally NOT a guard — see CANONICAL_GUARD.
-			boolean classGuardsPath = CANONICAL_GUARD.matcher(code).find();
 			boolean classHasOpenFile = OPENFILE_CTX.matcher(code).find();
 			// URI_SOURCE is matched at CLASS scope: a real openFile reads the path segment on one line
 			// and builds the File on another, so a same-line FILE_SINK ∧ URI_SOURCE AND would miss the
@@ -192,7 +246,23 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 				}
 				// PER-LINE (56th dim): every openFile/assetFile File-sink line reports its own
 				// provider_path_traversal — multiple sinks in one provider are independent.
-				if (providerPathTraversalSignal(classHasOpenFile, classHasUriSource, classGuardsPath, line)) {
+				// METHOD-SCOPED GUARD (104th audit dim, all-or-nothing class-scope guard family — same fix as
+				// the 103rd-dim PathTraversalScanCommand): the old class-scope `classGuardsPath =
+				// CANONICAL_GUARD.matcher(code).find()` treated a canonical guard on ONE override/sink as
+				// whole-class safety, suppressing provider_path_traversal/high on sinks in OTHER overrides
+				// that lacked the guard. A real ContentProvider can override BOTH openFile and openAssetFile
+				// — guard the openFile File with getCanonicalPath() but leave openAssetFile's File unguarded
+				// (verified vs real javac→d8→jadx on EpProbe: openFile L47 sink + L49 getCanonicalPath guard
+				// same method; openAssetFile L60 unguarded sink different method — the old whole-class
+				// `classGuardsPath` dropped the L60 high, reporting only provider_uri_trusted/info). A
+				// canonical guard is a PER-SINK validation (it guards the File it is called on), NOT a
+				// whole-class property. METHOD scope is the correct granularity: a guard in the SAME method
+				// as the sink suppresses it (jadx keeps `File f = new File(...); if (!f.getCanonicalPath()...)`
+				// split across lines within one method — both suppressed); a guard in a DIFFERENT method
+				// (a different override) does NOT. `methodGuardsPath` walks the decompiled method body
+				// enclosing the sink line.
+				if (providerPathTraversalSignal(classHasOpenFile, classHasUriSource,
+						methodGuardsPath(lines, i), line)) {
 					findings.add(finding(fullName, ln, "provider_path_traversal", "high",
 							"openFile/openAssetFile maps a URI segment to a File with no canonical-path guard — IPC-reachable arbitrary file read/write via ../ in the content:// path. Canonicalise and confine to an allowed root"));
 					highSeverityCount++;
@@ -221,15 +291,18 @@ public class ExportedProviderScanCommand extends AbstractCommand {
 
 	/**
 	 * True if {@code line} is the anchor for a provider path-traversal finding. The class-level facts
-	 * (openFile present, URI-derived input present somewhere in the class, no canonical guard) are
-	 * passed in; this method only checks the per-line File sink that gives the finding its lineNumber.
+	 * (openFile present, URI-derived input present somewhere in the class) and the METHOD-SCOPED guard
+	 * fact (a canonical guard in the SAME method as the sink, per the 104th dim — replaces the old
+	 * class-scope `classGuardsPath`) are passed in; this method only checks the per-line File sink that
+	 * gives the finding its lineNumber.
 	 *
 	 * <p>Package-private so a test can assert the cross-line fix: a class whose URI_SOURCE and FILE_SINK
-	 * are on different lines now fires (when guarded it does not).
+	 * are on different lines now fires (when guarded in the SAME method it does not; when guarded in a
+	 * DIFFERENT method/override it still fires — the 104th-dim FN fix).
 	 */
 	static boolean providerPathTraversalSignal(boolean classHasOpenFile, boolean classHasUriSource,
-			boolean classGuardsPath, String line) {
-		return classHasOpenFile && classHasUriSource && !classGuardsPath
+			boolean methodGuardsPath, String line) {
+		return classHasOpenFile && classHasUriSource && !methodGuardsPath
 				&& line != null && FILE_SINK.matcher(line).find();
 	}
 
