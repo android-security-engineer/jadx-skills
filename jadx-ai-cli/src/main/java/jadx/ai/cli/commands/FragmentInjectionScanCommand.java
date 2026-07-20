@@ -67,7 +67,10 @@ public class FragmentInjectionScanCommand extends AbstractCommand {
 					+ "PreferenceActivity|EXTRA_SHOW_FRAGMENT|"
 					+ "instantiate|loadFragment");
 
-	private static final Pattern FRAGMENT_FROM_INTENT = Pattern.compile(
+	// Package-private for the 98th-dim per-line-dedup test to mirror FRAGMENT_FROM_INTENT (2 same-kind
+	// Fragment-instantiate-from-intent sinks on different lines must both fire — the per-class dedup that
+	// dropped the 2nd was the FN).
+	static final Pattern FRAGMENT_FROM_INTENT = Pattern.compile(
 			"Fragment\\.instantiate\\s*\\(.*getIntent|"
 					+ "instantiate\\s*\\(.*getStringExtra|"
 					+ "instantiate\\s*\\(.*getStringExtra|"
@@ -199,14 +202,28 @@ public class FragmentInjectionScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every Fragment-injection sink is an independent point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first fragment_from_intent in a class, so a
+			// class calling `Fragment.instantiate(this, intent.getStringExtra("frag_name"))` in TWO methods
+			// reported only the first (the 2nd was silently dropped) — a silent high FN hiding an additional
+			// injection point (98th audit dim, same family as the 28th-dim SubprocessScan + 93rd-97th-dim
+			// per-class→per-line fixes). `reportedKinds` (class-scope) is still tracked so the cross-line
+			// supplement gate below (`!reportedKinds.contains("fragment_from_intent")`) knows whether the
+			// per-line pass already covered the kind — that supplement fires only when per-line MISSED the
+			// cross-line form.
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			boolean protectedByIsValidFragment = protectedByIsValidFragment(code);
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						// FP guard: PreferenceActivity injection is already mitigated by an
 						// isValidFragment() override — that override IS the fix. Downgrade from
 						// high/injection to info/protected rather than cry wolf on hardened code.
@@ -222,6 +239,7 @@ public class FragmentInjectionScanCommand extends AbstractCommand {
 									+ "Fragment classes";
 						}
 						findings.add(finding(kind, severity, fullName, i + 1, detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(severity)) {
 							highSeverityCount++;
