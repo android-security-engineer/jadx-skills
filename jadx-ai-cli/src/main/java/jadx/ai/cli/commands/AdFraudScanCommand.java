@@ -71,7 +71,9 @@ public class AdFraudScanCommand extends AbstractCommand {
 					+ "Vungle|Chartboost|StartApp|InMobi|onRewardedAdCompleted|"
 					+ "MobileAds|AdManager|loadAd|showAd|adUnitId");
 
-	private static final Pattern CLICK_FRAUD = Pattern.compile(
+	// Package-private for the 93rd-dim per-line-dedup test to mirror CLICK_FRAUD (3 same-kind sinks on
+	// different lines must all fire — the per-class dedup that dropped them was the FN).
+	static final Pattern CLICK_FRAUD = Pattern.compile(
 			"performClick\\s*\\(|clickAd\\s*\\(|simulateAdClick|adClickUrl|"
 					+ "AdClickHandler|clickAdBanner|autoClickAd|"
 					+ "setOnAdClickListener|adClickRedirect");
@@ -168,15 +170,25 @@ public class AdFraudScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every ad-fraud sink is an independent point. The old per-CLASS-per-kind `TreeSet<String>
+			// reportedKinds` reported only the first click_fraud in a class, so a fraud class calling
+			// `performClick()` on TWO ad views + an `autoClickAd()` helper reported only the first (the
+			// second/third were silently dropped) — a silent FN that hid additional high-severity click-fraud
+			// points (93rd audit dim, same family as the 28th-dim SubprocessScan per-class→per-line fix).
+			// `ad_sdk`'s SDK-name extraction still adds to the class-scope `adSdks` TreeSet (idempotent).
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
