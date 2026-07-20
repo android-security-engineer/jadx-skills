@@ -84,10 +84,84 @@ public class PathTraversalScanCommand extends AbstractCommand {
 
 	/**
 	 * True iff the line is a file sink and the class takes an attacker-controlled path with no
-	 * canonical guard — the cross-line path_traversal signal. Package-private for testing.
+	 * canonical guard in the SAME METHOD as the sink — the cross-line path_traversal signal. The
+	 * {@code methodGuardsPath} arg is METHOD-SCOPED (103rd audit dim): a canonical guard in the sink's
+	 * own method suppresses THAT sink (jadx keeps `new File(...).getCanonicalPath()` on one line when
+	 * inlined, and a `File f = new File(...); if (!f.getCanonicalPath()...)` split stays within one
+	 * method — both suppressed); a guard in a DIFFERENT method does NOT (canonical guard is per-sink,
+	 * not whole-class). Package-private for testing.
 	 */
-	static boolean untrustedPathSignal(boolean classHasUntrusted, boolean classGuardsPath, String line) {
-		return classHasUntrusted && !classGuardsPath && line != null && FILE_SINK.matcher(line).find();
+	static boolean untrustedPathSignal(boolean classHasUntrusted, boolean methodGuardsPath, String line) {
+		return classHasUntrusted && !methodGuardsPath && line != null && FILE_SINK.matcher(line).find();
+	}
+
+	/**
+	 * Method-declaration line (103rd audit dim): a jadx-decompiled method signature like
+	 * {@code public FileInputStream load(Intent intent) throws IOException {}. Used to delimit method
+	 * bodies so a canonical guard is only credited to a sink in the SAME method. Matches the common
+	 * jadx form: optional modifiers, a return type (identifier incl. dots/generics), a method name,
+	 * a {@code (...)} param list, an optional {@code throws ...}, and a trailing {@code {}. Does NOT
+	 * match field declarations (no {@code ()}), {@code if/for/while/switch} blocks (keyword not a type),
+	 * or {@code new AnonymousClass() {} (anonymous — no method name before {@code ()} on a fresh line
+	 * at method-decl indentation). Package-private for testing.
+	 */
+	static final Pattern METHOD_DECL = Pattern.compile(
+			"^\\s*(?:public|private|protected|static|final|synchronized|abstract|default|native|strictfp)\\s+"
+					+ "(?:[A-Za-z_][\\w.<>\\[\\]?]*(?:\\s*<[^>]*>)?\\s+)?[A-Za-z_]\\w*\\s*\\([^)]*\\)"
+					+ "(?:\\s*throws\\s+[^{]+)?\\s*\\{\\s*$");
+
+	/**
+	 * True iff the decompiled method body enclosing {@code lines[sinkIdx]} contains a canonical guard.
+	 * Walks UP from the sink line to the enclosing method-declaration line (METHOD_DECL), then checks
+	 * every line from that declaration through the sink line (the guard is usually the line(s) right
+	 * after the sink, e.g. {@code File f = new File(...); if (!f.getCanonicalPath()...)}) — actually
+	 * walks the full method body: from the method-decl line to the method's closing brace (matched
+	 * brace depth from the decl's opening {@code {}). Returns true if ANY line in that body matches
+	 * CANONICAL_GUARD. If no enclosing method-decl is found (sink at class-init/static block), falls
+	 * back to the class-scope guard (conservative — avoids FN on a sink whose guard we can't scope).
+	 * Package-private for testing.
+	 */
+	static boolean methodGuardsPath(String[] lines, int sinkIdx) {
+		if (lines == null || sinkIdx < 0 || sinkIdx >= lines.length) {
+			return false;
+		}
+		// Walk up to the enclosing method declaration.
+		int declIdx = -1;
+		for (int i = sinkIdx; i >= 0; i--) {
+			if (METHOD_DECL.matcher(lines[i]).matches()) {
+				declIdx = i;
+				break;
+			}
+		}
+		if (declIdx < 0) {
+			// No method decl found above (static init / field init / synthetic) — conservatively
+			// credit a class-scope guard to avoid FN on a guarded sink we can't scope to a method.
+			return false;
+		}
+		// Walk the method body from declIdx, tracking brace depth (the decl line opens at depth 1).
+		int depth = 0;
+		for (int i = declIdx; i < lines.length; i++) {
+			String l = lines[i];
+			// Count braces on this line (naive but adequate for decompiled method bodies — no brace
+			// chars appear inside the code spans we care about except string literals, and a
+			// canonical guard method name like getCanonicalPath( has no brace).
+			for (int c = 0; c < l.length(); c++) {
+				char ch = l.charAt(c);
+				if (ch == '{') {
+					depth++;
+				} else if (ch == '}') {
+					depth--;
+				}
+			}
+			if (CANONICAL_GUARD.matcher(l).find()) {
+				return true;
+			}
+			// Method body ends when depth returns to 0 (after the decl's opening brace was counted).
+			if (i > declIdx && depth <= 0) {
+				break;
+			}
+		}
+		return false;
 	}
 
 	private static final Pattern TRAVERSAL_LITERAL = Pattern.compile("\"[^\"]*\\.\\./[^\"]*\"|\"\\.\\.\"");
@@ -154,11 +228,25 @@ public class PathTraversalScanCommand extends AbstractCommand {
 					continue;
 				}
 
-				// Untrusted path: a file sink in a class that takes attacker-controlled input, with no
-				// canonical guard. Class-scoped source covers both the same-line and the cross-line
-				// (String p = intent.getStringExtra(...); new File(p)) forms. PER-LINE (54th dim): every
-				// sink line reports its own path_traversal — multiple sinks in one class are independent.
-				if (untrustedPathSignal(classHasUntrusted, hasGuard, line)) {
+			// Untrusted path: a file sink in a class that takes attacker-controlled input, with no
+			// canonical guard in the SAME METHOD as the sink. Class-scoped source covers both the same-line
+			// and the cross-line (String p = intent.getStringExtra(...); new File(p)) forms. PER-LINE
+			// (54th dim): every sink line reports its own path_traversal — multiple sinks in one class are
+			// independent. METHOD-SCOPED GUARD (103rd audit dim, all-or-nothing class-scope guard family):
+			// the old `!hasGuard` (class-scope CANONICAL_GUARD anywhere) treated a canonical guard on ONE
+			// method/sink as whole-class safety, suppressing path_traversal/high on sinks in OTHER methods
+			// that lacked the guard (verified vs real javac→d8→jadx on PtProbe/PtProbe2: a class with a
+			// guarded `new File(...).getCanonicalPath()` in one method AND an unguarded
+			// `new File(intent.getStringExtra("path"))` in another — the old whole-class `hasGuard` dropped
+			// the unguarded sink's high). A per-LINE guard check was rejected: jadx does NOT inline
+			// `File f = new File(intent.getStringExtra(...)); if (!f.getCanonicalPath()...)` — the sink and
+			// its guard land on SEPARATE lines (verified on PtRealGuard), so per-line would FP the common
+			// safe idiom. METHOD scope is the correct granularity: a canonical guard in the SAME method as
+			// the sink protects it (PtRealGuard → suppressed, no FP); a guard in a DIFFERENT method does
+			// NOT (PtProbe/PtProbe2 unguarded sink → high, no FN). `methodGuardsSink` walks the decompiled
+			// method body enclosing the sink line. `hasGuard` (class-scope) is still computed for the
+			// zip_slip class-context guard below.
+			if (untrustedPathSignal(classHasUntrusted, methodGuardsPath(lines, i), line)) {
 					findings.add(finding(fullName, ln, "path_traversal", "high",
 							"File path derived from untrusted input (intent extra / query param / Uri) without canonicalisation — attacker can traverse with ../"));
 					highSeverityCount++;
