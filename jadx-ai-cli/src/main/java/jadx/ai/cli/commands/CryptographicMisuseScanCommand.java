@@ -75,7 +75,9 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 	private static final Pattern ECB_MODE = Pattern.compile(
 			"\"AES/ECB/|\"DES/ECB/|\"Blowfish/ECB/|/ECB/PKCS|ECB\\s+mode|"
 					+ "Cipher\\.getInstance\\s*\\(\\s*\"[A-Z]+/ECB");
-	private static final Pattern NO_IV = Pattern.compile(
+	/** CBC-mode cipher without an explicit IV — the per-line {@code no_iv_specified} anchor (matches the
+	 *  {@code Cipher.getInstance("AES/CBC...")} line). Package-private for testing (108th audit dim). */
+	static final Pattern NO_IV = Pattern.compile(
 			"Cipher\\.getInstance\\s*\\(\\s*\"AES/CBC|Cipher\\.getInstance\\s*\\(\\s*\"DES/CBC|"
 					+ "Cipher\\.getInstance\\s*\\(\\s*\"Blowfish/CBC");
 	/**
@@ -89,6 +91,63 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 	 */
 	static final Pattern IV_GCM_SPEC_CALL = Pattern.compile(
 			"new\\s+IvParameterSpec\\s*\\(|new\\s+GCMParameterSpec\\s*\\(");
+
+	/**
+	 * Method-declaration line (108th audit dim, all-or-nothing class-scope guard family — same fix class
+	 * as the 103rd-dim {@code PathTraversalScanCommand.METHOD_DECL}): a jadx-decompiled method signature
+	 * like {@code public byte[] encrypt(byte[] data, byte[] key) throws Exception {}. Used to delimit
+	 * method bodies so an IV/GCM spec guard is only credited to a CBC cipher in the SAME method.
+	 * Package-private for testing.
+	 */
+	static final Pattern METHOD_DECL = Pattern.compile(
+			"^\\s*(?:public|private|protected|static|final|synchronized|abstract|default|native|strictfp)\\s+"
+					+ "(?:[A-Za-z_][\\w.<>\\[\\]?]*(?:\\s*<[^>]*>)?\\s+)?[A-Za-z_]\\w*\\s*\\([^)]*\\)"
+					+ "(?:\\s*throws\\s+[^{]+)?\\s*\\{\\s*$");
+
+	/**
+	 * True iff the decompiled method body enclosing {@code lines[sinkIdx]} (a {@code Cipher.getInstance(
+	 * "AES/CBC...")} line) contains an IV/GCM-parameter-spec guard. {@code new IvParameterSpec(...)}/
+	 * {@code new GCMParameterSpec(...)} is a PER-CIPHER-INSTANCE call (each Cipher independently sets its
+	 * IV in its {@code init()} call), NOT whole-class. Walks UP from the sink line to the enclosing
+	 * method-declaration line (METHOD_DECL), then walks the full method body (brace-depth from the decl's
+	 * opening {@code {}) and returns true if ANY line in that body matches IV_GCM_SPEC_CALL. If no
+	 * enclosing method-decl is found, returns false (conservative — no guard credited, avoids FN). Mirrors
+	 * the 103rd-dim {@code PathTraversalScanCommand.methodGuardsPath} (sink-anchored). Package-private for testing.
+	 */
+	static boolean methodGuardsIv(String[] lines, int sinkIdx) {
+		if (lines == null || sinkIdx < 0 || sinkIdx >= lines.length) {
+			return false;
+		}
+		int declIdx = -1;
+		for (int i = sinkIdx; i >= 0; i--) {
+			if (METHOD_DECL.matcher(lines[i]).matches()) {
+				declIdx = i;
+				break;
+			}
+		}
+		if (declIdx < 0) {
+			return false;
+		}
+		int depth = 0;
+		for (int i = declIdx; i < lines.length; i++) {
+			String l = lines[i];
+			for (int c = 0; c < l.length(); c++) {
+				char ch = l.charAt(c);
+				if (ch == '{') {
+					depth++;
+				} else if (ch == '}') {
+					depth--;
+				}
+			}
+			if (IV_GCM_SPEC_CALL.matcher(l).find()) {
+				return true;
+			}
+			if (i > declIdx && depth <= 0) {
+				break;
+			}
+		}
+		return false;
+	}
 	/**
 	 * MD5 used for a security purpose. Was a FALSE-POSITIVE AMPLIFIER: the {@code MD5.*password}/
 	 * {@code MD5.*hash}/{@code MD5.*verify}/{@code MD5.*check} arms paired the token {@code MD5} with
@@ -267,15 +326,16 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Class-level: check if CBC mode without IvParameterSpec. classHasIvSpec must be a REAL
-			// construction call (new IvParameterSpec(/new GCMParameterSpec() matched OUTSIDE string
-			// literals — 71st audit dim): the old code.contains("IvParameterSpec") bare-substring gate
-			// also matched a string literal like "TODO: add IvParameterSpec with random IV" (jadx preserves
-			// string-literal values), setting classHasIvSpec=true and SILENTLY SWALLOWING a real
-			// no_iv_specified finding (FALSE-NEGATIVE — a string-literal mention of the class name hid a
-			// real CBC-without-IV defect, verified vs real javac→d8→jadx).
-			boolean classHasCbcCipher = NO_IV.matcher(code).find();
-			boolean classHasIvSpec = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, IV_GCM_SPEC_CALL);
+			// IV/GCM guard is METHOD-SCOPED (108th audit dim, all-or-nothing class-scope guard family):
+			// new IvParameterSpec(...)/new GCMParameterSpec(...) is a PER-CIPHER-INSTANCE call (each Cipher
+			// sets its IV in its own init()), NOT whole-class. The old class-scope classHasIvSpec gate
+			// (71st-dim CODE-sink form, matched OUTSIDE string literals — replaced the even-older
+			// code.contains("IvParameterSpec") bare-substring gate that matched a string literal like
+			// "TODO: add IvParameterSpec with random IV" and SILENTLY SWALLOWED a real no_iv_specified finding)
+			// treated one guarded cipher as whole-class safety, suppressing no_iv_specified/medium on OTHER
+			// cipher lines lacking the IV. Now each CBC-cipher line (the getInstance anchor) is checked via
+			// methodGuardsIv(lines, i) — walks the method body enclosing the getInstance line for an
+			// IV_GCM_SPEC_CALL. classHasCbcCipher/classHasIvSpec class-scope locals removed (no consumer).
 
 			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
 			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
@@ -298,8 +358,21 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 						continue;
 					}
 					if (r.pattern.matcher(line).find()) {
-						// Skip no_iv_specified if class has IvParameterSpec
-						if ("no_iv_specified".equals(r.kind) && classHasIvSpec) {
+						// Skip no_iv_specified if the CBC cipher's OWN method has an IvParameterSpec/
+						// GCMParameterSpec guard (METHOD-SCOPED, 108th audit dim, all-or-nothing class-scope
+						// guard family — same fix class as the 103rd-dim PathTraversalScanCommand.methodGuardsPath):
+						// new IvParameterSpec(...)/new GCMParameterSpec(...) is a PER-CIPHER-INSTANCE call (each
+						// Cipher sets its IV in its own init()), NOT whole-class. The old class-scope
+						// `classHasIvSpec = sinkOutsideStrings(code, IV_GCM_SPEC_CALL)` gate treated one guarded
+						// cipher as whole-class safety, suppressing no_iv_specified/medium on OTHER cipher lines
+						// that lacked the IV (verified vs real javac→d8→jadx on CmProbe: safeEncrypt L11
+						// getInstance(CBC) + L12 init(...,new IvParameterSpec(...)) same method; unsafeEncrypt L16
+						// getInstance(CBC) + L17 init(...) no IV different method — the old whole-class gate
+						// dropped unsafeEncrypt's no_iv_specified/medium, count=0). jadx keeps the IV guard on the
+						// cipher.init(...) line (NOT the getInstance line), so a PER-LINE guard would FP the
+						// guarded cipher; METHOD scope walks the body enclosing the getInstance line. The
+						// field-indirect supplement below reuses the same methodGuardsIv(lines, i) gate.
+						if ("no_iv_specified".equals(r.kind) && methodGuardsIv(lines, i)) {
 							reportedOnLine.add(r.kind); // mark as reported so we skip it on this line
 							reportedKinds.add(r.kind);
 							continue;
@@ -375,15 +448,30 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 				// has an UNRELATED CBC literal does NOT fire — the literal must be the very value passed to
 				// getInstance. ONE/class. lineNumber 0 (class-scope).
 				if (findings.size() < limit
-						&& !reportedKinds.contains("no_iv_specified") && !classHasIvSpec) {
-					java.util.regex.Matcher nm = NO_IV_INSTANCE_ARG.matcher(code);
+						&& !reportedKinds.contains("no_iv_specified")
+						&& !methodGuardsIv(lines, i)) {
+					// Field-indirect CBC-no-IV (44th audit dim): jadx does NOT inline a
+					// `static final String CBC_ALGO = "AES/CBC/PKCS5Padding"` constant into the
+					// Cipher.getInstance(...) call site (verified vs real javac→d8→jadx: getInstance(CBC_ALGO)
+					// keeps the field ref on the call line, the "AES/CBC..." literal stays on the field line), so
+					// the per-line NO_IV arm (which needs the "AES/CBC literal on the getInstance line) missed this
+					// form — a silent FN (no_iv_specified via an externalized CBC constant). Recovered by capturing
+					// the getInstance argument name (PER-LINE anchor on the getInstance(CBC_CONST) line), resolving
+					// it to its field-assignment literal (class-scope — the field decl can be on any line), and
+					// checking that the literal is a CBC transformation. METHOD-SCOPED IV guard (108th audit dim,
+					// same family as the per-line NO_IV arm above): a CBC cipher whose OWN method has an
+					// IvParameterSpec/GCMParameterSpec is suppressed; a guard in a DIFFERENT method does NOT. The
+					// name-binding means a class whose getInstance arg is a non-CBC algo but which has an UNRELATED
+					// CBC literal does NOT fire — the literal must be the very value passed to getInstance.
+					// ONE/class for the field-indirect no_iv arm. lineNumber is the getInstance line (i+1).
+					java.util.regex.Matcher nm = NO_IV_INSTANCE_ARG.matcher(line);
 					while (nm.find()) {
 						String argName = nm.group(1);
 						java.util.regex.Pattern argCbcLiteral = java.util.regex.Pattern.compile(
 								"\\b" + java.util.regex.Pattern.quote(argName) + "\\s*=\\s*\"([^\"]*CBC[^\"]*)\"");
 						java.util.regex.Matcher lm = argCbcLiteral.matcher(code);
 						if (lm.find()) {
-							findings.add(finding("no_iv_specified", "medium", fullName, 0,
+							findings.add(finding("no_iv_specified", "medium", fullName, i + 1,
 									"CBC mode without explicit IV (field-indirect form — the constant passed "
 											+ "to Cipher.getInstance() is a \"" + lm.group(1)
 											+ "\" literal) — defaults to all-zero IV; use IvParameterSpec with "
