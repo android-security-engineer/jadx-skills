@@ -53,8 +53,9 @@ public class BiometricScanCommand extends AbstractCommand {
 	private static final Pattern BIOMETRIC_MARKER = Pattern.compile(
 			"BiometricPrompt|FingerprintManager|BiometricManager|androidx\\.biometric|KeyguardManager");
 
-	private static final Pattern AUTHENTICATE = Pattern.compile("\\.authenticate\\s*\\(");
-	private static final Pattern CRYPTO_OBJECT = Pattern.compile(
+	static final Pattern AUTHENTICATE = Pattern.compile("\\.authenticate\\s*\\(");
+	/** Package-private for the 102nd-dim per-line-CryptoObject test to mirror the per-call suppress. */
+	static final Pattern CRYPTO_OBJECT = Pattern.compile(
 			"CryptoObject|BiometricPrompt\\.CryptoObject|FingerprintManager\\.CryptoObject");
 	private static final Pattern DEPRECATED_FP = Pattern.compile(
 			"FingerprintManager(?!\\.CryptoObject)|FingerprintManagerCompat");
@@ -107,23 +108,38 @@ public class BiometricScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Whole-class view: is a CryptoObject bound anywhere in the class that authenticates?
+			// Whole-class view: is a CryptoObject bound ANYWHERE in this class? Drives the
+			// `biometric_crypto_ok`/info DEFENCE-INVENTORY finding (a class that binds crypto anywhere is
+			// worth noting as hardened). This is a WHOLE-CLASS signal for the info inventory — but it is NOT
+			// a whole-class suppress for `biometric_no_crypto`/high (102nd audit dim): CryptoObject is a
+			// per-CALL parameter that protects ONLY the `authenticate()` it is passed to, NOT every
+			// authenticate in the class. A class with one `authenticate(new CryptoObject(cipher), ...)` (safe,
+			// key-bound) AND one bare `authenticate(cs, ex, cb)` (no CryptoObject — boolean-only, Frida
+			// event-bound bypass) must still report the bare call as high. Verified vs real javac→d8→jadx on
+			// BsProbe (authSecure L14 with CryptoObject + authBare L18 bare): the old `!classBindsCrypto`
+			// whole-class suppress dropped L18's high — a silent high FN. The per-line loop below now checks
+			// the authenticate LINE itself for a CryptoObject (jadx keeps `bp.authenticate(new ...CryptoObject(
+			// ...), ...)` on one line, verified) — a bare authenticate on a different line/method reports high
+			// per-occurrence (same defect-point-per-line semantics as the 93rd-101st-dim per-class→per-line
+			// fixes; `reportedNoCrypto` ONE/class dropped — it was the same family's FN, multiple bare
+			// authenticates in a class are independent Frida-bypass points).
 			boolean classBindsCrypto = CRYPTO_OBJECT.matcher(code).find();
 			if (classBindsCrypto) {
 				usesCryptoObject = true;
 			}
 
 			String[] lines = code.split("\n", -1);
-			boolean reportedNoCrypto = false;
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
 				int ln = i + 1;
 
-				if (AUTHENTICATE.matcher(line).find() && !classBindsCrypto && !reportedNoCrypto) {
+				if (AUTHENTICATE.matcher(line).find() && !CRYPTO_OBJECT.matcher(line).find()) {
 					findings.add(finding(fullName, ln, "biometric_no_crypto", "high",
-							"Biometric authenticate() with no CryptoObject in this class — success is a bare boolean, reachable by a Frida hook / tampered build (event-bound bypass). Gate a Keystore key with setUserAuthenticationRequired(true) and pass its CryptoObject"));
+							"Biometric authenticate() with no CryptoObject on this line — success is a bare boolean, "
+									+ "reachable by a Frida hook / tampered build (event-bound bypass). Gate a Keystore key "
+									+ "with setUserAuthenticationRequired(true) and pass its CryptoObject to THIS "
+									+ "authenticate() call (a CryptoObject elsewhere in the class does not protect this call)"));
 					highSeverityCount++;
-					reportedNoCrypto = true; // one per class to avoid noise
 					continue;
 				}
 				if (WEAK_CLASS.matcher(line).find()) {
