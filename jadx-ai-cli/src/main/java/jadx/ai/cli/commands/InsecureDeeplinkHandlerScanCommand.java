@@ -98,11 +98,67 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 			"getCanonicalPath|getCanonicalFile|CanonicalPath|Files\\.canonicalize|\\.normalize\\s*\\(");
 
 	/**
-	 * True iff the line is a file sink and the class both takes a deep-link URI and does not canonicalize
-	 * paths — the cross-line deeplink_path_traversal signal. Package-private for testing.
+	 * Method-declaration line (105th audit dim, all-or-nothing class-scope guard family — same fix as the
+	 * 103rd-dim {@code PathTraversalScanCommand.METHOD_DECL} and 104th-dim
+	 * {@code ExportedProviderScanCommand.METHOD_DECL}): a jadx-decompiled method signature like
+	 * {@code public void load(Intent intent) throws IOException {}. Used to delimit method bodies so a
+	 * canonical guard is only credited to a sink in the SAME method. Package-private for testing.
 	 */
-	static boolean deeplinkPathTraversalSignal(boolean classHasSource, boolean classGuardsPath, String line) {
-		return classHasSource && !classGuardsPath
+	static final Pattern METHOD_DECL = Pattern.compile(
+			"^\\s*(?:public|private|protected|static|final|synchronized|abstract|default|native|strictfp)\\s+"
+					+ "(?:[A-Za-z_][\\w.<>\\[\\]?]*(?:\\s*<[^>]*>)?\\s+)?[A-Za-z_]\\w*\\s*\\([^)]*\\)"
+					+ "(?:\\s*throws\\s+[^{]+)?\\s*\\{\\s*$");
+
+	/**
+	 * True iff the decompiled method body enclosing {@code lines[sinkIdx]} contains a canonical guard.
+	 * Walks UP from the sink line to the enclosing method-declaration line (METHOD_DECL), then walks the
+	 * full method body (brace-depth from the decl's opening {@code {}) and returns true if ANY line matches
+	 * DEEPLINK_CANONICAL_GUARD. If no enclosing method-decl is found, returns false (conservative — no
+	 * guard credited, avoids FN). Mirrors the 103rd-dim {@code PathTraversalScanCommand.methodGuardsPath}.
+	 * Package-private for testing.
+	 */
+	static boolean methodGuardsPath(String[] lines, int sinkIdx) {
+		if (lines == null || sinkIdx < 0 || sinkIdx >= lines.length) {
+			return false;
+		}
+		int declIdx = -1;
+		for (int i = sinkIdx; i >= 0; i--) {
+			if (METHOD_DECL.matcher(lines[i]).matches()) {
+				declIdx = i;
+				break;
+			}
+		}
+		if (declIdx < 0) {
+			return false;
+		}
+		int depth = 0;
+		for (int i = declIdx; i < lines.length; i++) {
+			String l = lines[i];
+			for (int c = 0; c < l.length(); c++) {
+				char ch = l.charAt(c);
+				if (ch == '{') {
+					depth++;
+				} else if (ch == '}') {
+					depth--;
+				}
+			}
+			if (DEEPLINK_CANONICAL_GUARD.matcher(l).find()) {
+				return true;
+			}
+			if (i > declIdx && depth <= 0) {
+				break;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True iff the line is a file sink and the class both takes a deep-link URI and does not canonicalize
+	 * paths IN THE SAME METHOD as the sink (METHOD-SCOPED guard, 105th dim — replaces the old class-scope
+	 * {@code classGuardsPath}) — the cross-line deeplink_path_traversal signal. Package-private for testing.
+	 */
+	static boolean deeplinkPathTraversalSignal(boolean classHasSource, boolean methodGuardsPath, String line) {
+		return classHasSource && !methodGuardsPath
 				&& line != null && FILE_SINK.matcher(line).find();
 	}
 
@@ -244,11 +300,11 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// DEEPLINK_SOURCE and the canonical-path guard are matched at CLASS scope: a real handler
-			// reads the URI on one line and opens the file on another, so a same-line source.*sink AND
-			// would miss it. The FILE_SINK line stays the per-line anchor for lineNumber.
+			// DEEPLINK_SOURCE is matched at CLASS scope: a real handler reads the URI on one line and
+			// opens the file on another, so a same-line source.*sink AND would miss it. The FILE_SINK line
+			// stays the per-line anchor for lineNumber. (The canonical-path guard is now METHOD-SCOPED —
+			// see the deeplinkPathTraversalSignal call below; 105th dim.)
 			boolean classHasDeepLinkSource = DEEPLINK_SOURCE.matcher(code).find();
-			boolean classGuardsPath = DEEPLINK_CANONICAL_GUARD.matcher(code).find();
 
 			// Per-line rule detection. The 5 sink kinds (deeplink_path_traversal / _auth_decision /
 			// _sql_injection / _webview_load / _class_loading) are DATA-VALUE/INSTANCE kinds (55th audit
@@ -266,12 +322,25 @@ public class InsecureDeeplinkHandlerScanCommand extends AbstractCommand {
 				String line = lines[i];
 
 				// Class-scoped deeplink_path_traversal: a FILE_SINK line of a class that takes a deep-link
-				// URI and does not canonicalize. PER-LINE (55th dim): every sink line reports its own
-				// finding — multiple file sinks in one class are independent traversal points. Covers both
-				// the same-line and the cross-line (Uri data = getIntent().getData(); ... new File(...))
-				// forms. `continue` so a sink line that already fired high does NOT also fire the low
-				// deeplink_handler on the same line (same-line cross-kind dedup).
-				if (deeplinkPathTraversalSignal(classHasDeepLinkSource, classGuardsPath, line)) {
+				// URI and does not canonicalize IN THE SAME METHOD as the sink. PER-LINE (55th dim): every
+				// sink line reports its own finding — multiple file sinks in one class are independent
+				// traversal points. Covers both the same-line and the cross-line (Uri data =
+				// getIntent().getData(); ... new File(...)) forms.
+				// METHOD-SCOPED GUARD (105th audit dim, all-or-nothing class-scope guard family — same fix
+				// as the 103rd-dim PathTraversalScanCommand and 104th-dim ExportedProviderScanCommand): the
+				// old class-scope `classGuardsPath = DEEPLINK_CANONICAL_GUARD.matcher(code).find()` treated a
+				// canonical guard on ONE method/sink as whole-class safety, suppressing
+				// deeplink_path_traversal/high on sinks in OTHER methods that lacked the guard (verified vs
+				// real javac→d8→jadx on DlProbe: safeLoad guards its File with getCanonicalPath() —
+				// unguarded unsafeLoad in a DIFFERENT method had its high dropped; only deeplink_handler/info
+				// remained). A canonical guard is a PER-SINK validation (it guards the File it is called on),
+				// NOT a whole-class property. METHOD scope is the correct granularity: a guard in the SAME
+				// method as the sink suppresses it (jadx keeps `File f = new File(...); if (!f.getCanonicalPath()...)`
+				// split across lines within one method — suppressed); a guard in a DIFFERENT method does NOT
+				// (DlProbe unguarded sink → high). `methodGuardsPath` walks the decompiled method body
+				// enclosing the sink line. `continue` so a sink line that already fired high does NOT also
+				// fire the low deeplink_handler on the same line (same-line cross-kind dedup).
+				if (deeplinkPathTraversalSignal(classHasDeepLinkSource, methodGuardsPath(lines, i), line)) {
 					findings.add(finding("deeplink_path_traversal", "high", fullName, i + 1,
 							"Deep-link URI used in file operations — path traversal via crafted "
 									+ "URL path (e.g. myapp://host/../../../data); validate and "
