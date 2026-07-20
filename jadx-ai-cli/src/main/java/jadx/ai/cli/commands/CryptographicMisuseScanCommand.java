@@ -277,19 +277,35 @@ public class CryptographicMisuseScanCommand extends AbstractCommand {
 			boolean classHasCbcCipher = NO_IV.matcher(code).find();
 			boolean classHasIvSpec = jadx.ai.cli.util.CodeScanUtil.sinkOutsideStrings(code, IV_GCM_SPEC_CALL);
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every crypto-misuse sink is an independent point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first static_iv in a class, so a class with
+			// TWO static-IV Cipher inits (enc1 + enc2, each `new IvParameterSpec(new byte[]{...})` /
+			// `new IvParameterSpec("...".getBytes())`) reported only the first (the 2nd was silently dropped)
+			// — a silent high FN hiding an additional static-IV defect (97th audit dim, same family as the
+			// 28th-dim SubprocessScan + 93rd-96th-dim per-class→per-line fixes). `reportedKinds` (class-scope)
+			// is still tracked so the field-indirect / cross-line supplement gates below
+			// (`!reportedKinds.contains("ecb_mode")` etc.) know whether the per-line pass already covered a
+			// kind — those supplements fire only when per-line MISSED a form.
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						// Skip no_iv_specified if class has IvParameterSpec
 						if ("no_iv_specified".equals(r.kind) && classHasIvSpec) {
-							reportedKinds.add(r.kind); // mark as reported so we skip it
+							reportedOnLine.add(r.kind); // mark as reported so we skip it on this line
+							reportedKinds.add(r.kind);
 							continue;
 						}
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
