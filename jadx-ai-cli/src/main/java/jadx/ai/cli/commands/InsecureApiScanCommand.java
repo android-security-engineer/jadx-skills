@@ -245,16 +245,29 @@ public class InsecureApiScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line first-match-wins detection; report each kind once per class.
-			java.util.TreeSet<String> reportedKinds = new java.util.TreeSet<>();
-
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every insecure-API call is an independent point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first keyguard_dismiss in a class, so a class
+			// calling requestDismissKeyguard() in TWO methods reported only the first (the 2nd was silently
+			// dropped) — a silent high FN hiding an additional lock-screen bypass (101st audit dim, same family
+			// as the 28th-dim SubprocessScan + 93rd-100th-dim per-class→per-line fixes). No class-scope
+			// supplement gate here, so a per-line HashSet suffices (cleanest fix, like the 95th-dim
+			// UnsafeEncryptionScan). The 81st-dim device_identifier split (CODE + string-value arms of the
+			// SAME kind) still dedupes correctly: first-match-wins per line means whichever arm matches first
+			// on a line reports ONCE for that line, and a 2nd device_identifier read on a DIFFERENT line
+			// reports per-occurrence (correct — each identifier read is an independent fingerprinting point).
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.matches(line)) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.matches(line)) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
