@@ -297,14 +297,29 @@ public class ScreenshotLeakScanCommand extends AbstractCommand {
 				break;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every FLAG_SECURE-clear is an independent "window becomes capturable again" point. The old
+			// per-CLASS-per-kind `TreeSet<String> reportedKinds` reported only the first flag_secure_cleared
+			// in a class, so a class clearing FLAG_SECURE in TWO methods (setFlags(0, 8192) + clearFlags(8192))
+			// reported only the first (the 2nd was silently dropped) — a silent high FN hiding an additional
+			// screenshot-leak point (100th audit dim, same family as the 28th-dim SubprocessScan + 93rd-99th-dim
+			// per-class→per-line fixes). `reportedKinds` (class-scope) is still tracked so the 89th-dim
+			// ternary-literal `flag_secure_conditional` supplement gate below
+			// (`!reportedKinds.contains("flag_secure_conditional")`) knows whether per-line already covered the
+			// kind — that supplement fires only when per-line MISSED the form.
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
