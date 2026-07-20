@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import picocli.CommandLine.Command;
@@ -222,15 +221,26 @@ public class UnsafeEncryptionScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
-			TreeSet<String> reportedKinds = new TreeSet<>();
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every unsafe-encryption sink is an independent point. The old per-CLASS-per-kind
+			// `TreeSet<String> reportedKinds` reported only the first xor_encryption in a class, so a class
+			// with TWO XOR-cipher methods (xorEncrypt1 + xorEncrypt2) reported only the first (the second was
+			// silently dropped) — a silent high FN hiding an additional custom-crypto sink (95th audit dim,
+			// same family as the 28th-dim SubprocessScan + 93rd-dim AdFraudScan + 94th-dim TrustBoundaryScan
+			// per-class→per-line fixes). `hasCustomCrypto`/`hasWeakCipher` booleans are still tracked
+			// class-scope (idempotent — set once stays true).
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.matches(line)) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.matches(line)) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
-						reportedKinds.add(r.kind);
+						reportedOnLine.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
 						}
