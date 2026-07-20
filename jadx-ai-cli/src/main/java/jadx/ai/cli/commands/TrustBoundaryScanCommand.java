@@ -235,14 +235,29 @@ public class TrustBoundaryScanCommand extends AbstractCommand {
 				continue;
 			}
 
-			// Per-line rule detection (first-match-wins, ONE/class per kind)
+			// Per-line rule detection. Each line reports AT MOST one finding per kind (first-match-wins
+			// within a line via `break`), but the SAME kind on DIFFERENT lines is reported per-occurrence —
+			// every IPC auth-decision sink is an independent privilege-escalation point. The old per-CLASS-
+			// per-kind `TreeSet<String> reportedKinds` reported only the first intent_auth_decision in a
+			// class, so an Activity checking `getBooleanExtra("isAdmin")` AND `getBooleanExtra("isRoot")` AND
+			// `getStringExtra("role")` reported only the first (the 2nd/3rd auth-decision sinks were silently
+			// dropped) — a silent high FN hiding additional privilege-escalation bypass points (94th audit
+			// dim, same family as the 28th-dim SubprocessScan + 93rd-dim AdFraudScan per-class→per-line fix).
+			// `reportedKinds` (class-scope) is still tracked so the field-indirect/cross-line supplement
+			// gates below (`!reportedKinds.contains("intent_auth_decision")` etc.) know whether the per-line
+			// loop already covered a kind — those supplements only fire when per-line MISSED the form.
 			TreeSet<String> reportedKinds = new TreeSet<>();
 			String[] lines = code.split("\n", -1);
 			for (int i = 0; i < lines.length && findings.size() < limit; i++) {
 				String line = lines[i];
+				java.util.Set<String> reportedOnLine = new java.util.HashSet<>();
 				for (Rule r : RULES) {
-					if (!reportedKinds.contains(r.kind) && r.pattern.matcher(line).find()) {
+					if (reportedOnLine.contains(r.kind)) {
+						continue;
+					}
+					if (r.pattern.matcher(line).find()) {
 						findings.add(finding(r.kind, r.severity, fullName, i + 1, r.detail));
+						reportedOnLine.add(r.kind);
 						reportedKinds.add(r.kind);
 						if ("high".equals(r.severity)) {
 							highSeverityCount++;
