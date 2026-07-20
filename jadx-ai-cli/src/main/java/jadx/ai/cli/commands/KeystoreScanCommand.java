@@ -60,10 +60,22 @@ public class KeystoreScanCommand extends AbstractCommand {
 	private static final Pattern KEYSTORE_MARKER = Pattern.compile(
 			"KeyGenParameterSpec|AndroidKeyStore|KeyStore\\.getInstance|KeyPairGenerator|KeyGenerator|KeyChain|KeyProtection");
 
-	// Whole-class signals
-	private static final Pattern KEYGEN_SPEC = Pattern.compile(
+	// KEYGEN_SPEC is matched at CLASS scope for the `classHasKeyGen` precondition (does this class build
+	// a key spec at all), AND per-line as the sink anchor (every key-spec line is a candidate).
+	// USER_AUTH_REQUIRED_TRUE is matched PER-LINE (107th audit dim, all-or-nothing class-scope guard family
+	// — same fix class as the 102nd-dim BiometricScan CryptoObject): setUserAuthenticationRequired(true) is
+	// a PER-KEYGEN-SPEC call (each key spec independently opts into user-auth), NOT whole-class. The old
+	// class-scope `classRequiresAuth = USER_AUTH_REQUIRED_TRUE.matcher(code).find()` gated
+	// `key_no_user_auth`/high behind `classHasKeyGen && !classRequiresAuth` — a class with one key spec that
+	// gates on auth (safe) AND another that does NOT (defect) had the unguarded spec's high dropped. jadx
+	// inlines each KeyGenParameterSpec.Builder(...)...build() chain to ONE line (verified vs real
+	// javac→d8→jadx on KsProbe: safeKey L7 chain incl. setUserAuthenticationRequired(true); unsafeKey L13
+	// chain without it — the old whole-class `classRequiresAuth` dropped unsafeKey's key_no_user_auth/high,
+	// highSeverityCount=0). PER-LINE guard: a key-spec line that ITSELF calls setUserAuthenticationRequired(true)
+	// is suppressed; a key-spec line that does NOT fires high. Package-private for testing.
+	static final Pattern KEYGEN_SPEC = Pattern.compile(
 			"KeyGenParameterSpec|KeyProtection\\.Builder|setKeySize\\s*\\(");
-	private static final Pattern USER_AUTH_REQUIRED_TRUE = Pattern.compile(
+	static final Pattern USER_AUTH_REQUIRED_TRUE = Pattern.compile(
 			"setUserAuthenticationRequired\\s*\\(\\s*true");
 	private static final Pattern STRONGBOX = Pattern.compile("setIsStrongBoxBacked");
 	private static final Pattern ANDROID_KEYSTORE = Pattern.compile("\"AndroidKeyStore\"|AndroidKeyStore");
@@ -129,8 +141,20 @@ public class KeystoreScanCommand extends AbstractCommand {
 				String line = lines[i];
 				int ln = i + 1;
 
-				// One high finding per class: a keygen spec that never gates on user auth.
-				if (classHasKeyGen && !classRequiresAuth && !reportedNoAuth && KEYGEN_SPEC.matcher(line).find()) {
+				// One high finding per key-spec line that has NO setUserAuthenticationRequired(true) ON ITS
+				// OWN LINE (107th audit dim, all-or-nothing class-scope guard family — same fix class as the
+				// 102nd-dim BiometricScan CryptoObject per-call guard). setUserAuthenticationRequired(true) is
+				// a PER-KEYGEN-SPEC call — each key spec independently opts into user-auth. The old class-scope
+				// `!classRequiresAuth` gate treated one guarded spec as whole-class safety, suppressing
+				// key_no_user_auth/high on OTHER spec lines that lacked the call (verified vs real
+				// javac→d8→jadx on KsProbe: guarded safeKey L7 + unguarded unsafeKey L13 — the old whole-class
+				// gate dropped unsafeKey's high). jadx inlines each KeyGenParameterSpec.Builder(...)...build()
+				// chain to ONE line, so PER-LINE guard is the correct granularity (a spec line that ITSELF calls
+				// setUserAuthenticationRequired(true) is suppressed; a spec line that does NOT fires high).
+				// `reportedNoAuth` stays ONE/class — the inventory kind `key_user_auth_ok`/info still uses the
+				// class-scope `classRequiresAuth` (any auth anywhere is a defence worth noting).
+				if (classHasKeyGen && KEYGEN_SPEC.matcher(line).find()
+						&& !USER_AUTH_REQUIRED_TRUE.matcher(line).find() && !reportedNoAuth) {
 					findings.add(finding(fullName, ln, "key_no_user_auth", "high",
 							"Key generated with no setUserAuthenticationRequired(true) in this class — the key is usable by any process on an unlocked/rooted device; hardware backing buys nothing. Gate the key on device unlock or biometric"));
 					highSeverityCount++;
