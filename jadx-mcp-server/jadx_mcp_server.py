@@ -58,7 +58,8 @@ from src.server.tools.class_tools import (
     fetch_current_class, get_selected_text, get_class_source,
     get_all_classes, get_methods_of_class, get_fields_of_class, get_smali_of_class,
     get_main_application_classes_names, get_main_application_classes_code, get_main_activity_class,
-    get_package_tree, get_cache_stats, clear_cache
+    get_package_tree, get_cache_stats, clear_cache,
+    get_gui_state, get_capabilities, open_class_in_gui, select_gui_tab, set_gui_code_mode, perform_gui_action
 )
 from src.server.tools.search_tools import (
     get_method_by_name, search_method_by_name, search_classes_by_keyword
@@ -254,6 +255,46 @@ async def get_cache_stats() -> dict:
 async def clear_cache() -> dict:
     """Clear the decompilation source cache and reset counters. Use when switching APKs or to free memory."""
     return await tools.class_tools.clear_cache()
+
+
+@mcp.tool()
+async def get_gui_state(include_code: bool = False, max_text_chars: int = 100000) -> dict:
+    """Read semantic JADX GUI state: selected tab, open tabs, editor mode, and selection."""
+    return await tools.class_tools.get_gui_state(include_code, max_text_chars)
+
+
+@mcp.tool()
+async def get_capabilities() -> dict:
+    """Discover this instance's API capabilities (mode, endpoints, GUI actions)."""
+    return await tools.class_tools.get_capabilities()
+
+
+@mcp.tool()
+async def open_class_in_gui(class_name: str) -> dict:
+    """Open and select a fully qualified class in the JADX GUI."""
+    return await tools.class_tools.open_class_in_gui(class_name)
+
+
+@mcp.tool()
+async def select_gui_tab(class_name: str) -> dict:
+    """Select a class tab in the JADX GUI."""
+    return await tools.class_tools.select_gui_tab(class_name)
+
+
+@mcp.tool()
+async def set_gui_code_mode(mode: str, class_name: str = "", side: str = "") -> dict:
+    """Show the selected class editor in Java or Smali mode. In split view, `side` (left/right) selects which pane."""
+    return await tools.class_tools.set_gui_code_mode(mode, class_name, side)
+
+
+@mcp.tool()
+async def perform_gui_action(
+    action: str,
+    class_name: str = "",
+    parameters: dict = None,
+) -> dict:
+    """Perform a semantic GUI action in JADX with action-specific parameters."""
+    return await tools.class_tools.perform_gui_action(action, class_name, parameters)
 
 
 @mcp.tool()

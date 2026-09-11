@@ -228,6 +228,42 @@ The following MCP tools are available:
 - `xrefs_to_class()` : Find all references to a class (returns method-level and class-level references, supports pagination)
 - `xrefs_to_method()` : Find all references to a method (includes override-related methods, supports pagination)
 - `xrefs_to_field()` : Find all references to a field (returns methods that access the field, supports pagination)
+
+### Semantic JADX GUI controls
+
+The server also exposes a small, stable GUI bridge for agent navigation. It uses
+structured state and semantic actions rather than serializing the Swing component
+tree or relying on screen coordinates:
+
+- `get_gui_state()` — Read the selected node, open tabs, current panel, editor mode,
+  caret/selection, and available actions.
+- `get_capabilities()` — Discover what this live-GUI instance can do: its mode, the
+  HTTP endpoints it exposes, and the semantic actions the GUI bridge accepts.
+- `open_class_in_gui(class_name)` — Open and select a class.
+- `select_gui_tab(class_name)` — Select a class tab.
+- `set_gui_code_mode(mode, class_name="", side="")` — Switch the selected editor to `java`
+  or `smali`. In split view, `side` (`left`/`right`) selects which pane to change.
+- `perform_gui_action(action, class_name="", parameters={})` — Invoke a
+  semantic action with action-specific fields. Supported actions include
+  `open_class`, `select_tab`, `close_tab`, `show_java`, `show_smali`,
+  `set_editor_mode`, `toggle_split_view`, `select_tree_node`,
+  `select_method`, `select_field`, `goto_location`,
+  `set_selection`, `search`, `expand_tree`, and `collapse_tree`.
+
+GUI state omits complete editor text by default to keep responses small. Pass
+`include_code=True` to `get_gui_state()` when the current editor text is needed;
+`max_text_chars` limits the returned text. When the selected tab is in split view,
+`get_gui_state()` also reports `split_view`, `left_mode` and `right_mode`.
+
+The underlying plugin endpoints can also be inspected directly:
+
+```bash
+curl http://127.0.0.1:8650/capabilities
+curl http://127.0.0.1:8650/gui/state
+curl -X POST http://127.0.0.1:8650/gui/action \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"open_class","class_name":"com.example.MainActivity"}'
+```
 ---
 
 #### Note: Tested on Claude Desktop. Support for other LLMs might be tested in future.

@@ -1703,6 +1703,15 @@ public class MainWindow extends JFrame {
 		return treeRoot;
 	}
 
+	/**
+	 * Expose the navigation tree to integrations that need to inspect or
+	 * manipulate semantic selection state.  Callers must access the tree on
+	 * the Swing EDT.
+	 */
+	public JTree getTree() {
+		return tree;
+	}
+
 	public JDebuggerPanel getDebuggerPanel() {
 		initDebuggerPanel();
 		return debuggerPanel;

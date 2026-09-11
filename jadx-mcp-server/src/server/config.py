@@ -179,6 +179,43 @@ async def post_to_jadx(endpoint: str, params: Dict[str, Any] = None) -> Union[st
         return {"error": f"POST to {endpoint} failed: {type(e).__name__}: {str(e)}"}
 
 
+async def post_json_to_jadx(
+    endpoint: str,
+    payload: Dict[str, Any] = None,
+    timeout: float = 30.0,
+) -> Union[str, Dict[str, Any]]:
+    """POST a JSON object to the JADX plugin and parse its response."""
+    payload = payload or {}
+    url = f"{JADX_HTTP_BASE}/{endpoint.lstrip('/')}"
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            resp = await client.post(url, json=payload, timeout=timeout)
+            resp.raise_for_status()
+            try:
+                return resp.json()
+            except json.JSONDecodeError:
+                return {"response": resp.text}
+    except httpx.HTTPStatusError as e:
+        error_msg = f"HTTP error {e.response.status_code}: {e.response.text}"
+        logger.error(error_msg)
+        return {"error": error_msg}
+    except httpx.TimeoutException:
+        error_msg = (
+            f"JSON POST to JADX plugin timed out after {timeout}s for endpoint '{endpoint}'. "
+            f"Target: {JADX_HTTP_BASE}"
+        )
+        logger.error(error_msg)
+        return {"error": error_msg}
+    except httpx.ConnectError:
+        error_msg = f"Cannot connect to JADX plugin at {JADX_HTTP_BASE}. Ensure JADX-GUI is running."
+        logger.error(error_msg)
+        return {"error": error_msg}
+    except Exception as e:
+        error_msg = f"JSON POST to {endpoint} failed: {type(e).__name__}: {str(e)}"
+        logger.error(error_msg)
+        return {"error": error_msg}
+
+
 async def get_search_progress() -> Dict[str, Any]:
     """
     Poll the JADX plugin for current search progress.

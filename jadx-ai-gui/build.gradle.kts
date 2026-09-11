@@ -12,6 +12,7 @@ dependencies {
 	// Compile against the GUI + core source modules instead of the external jadx-all jar.
 	compileOnly(project(":jadx-gui"))
 	compileOnly(project(":jadx-core"))
+	compileOnly("com.fifesoft:rsyntaxtextarea:3.6.1")
 
 	implementation("io.javalin:javalin:6.7.0")
 	implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")

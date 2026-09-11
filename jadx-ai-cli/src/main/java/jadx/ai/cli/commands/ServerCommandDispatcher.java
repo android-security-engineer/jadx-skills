@@ -37,4 +37,14 @@ public class ServerCommandDispatcher {
 	public boolean hasCommand(String command) {
 		return CommandDispatch.isKnown(command);
 	}
+
+	/** Static view of every dispatched command name, for capability discovery. */
+	public static java.util.Set<String> knownCommands() {
+		return CommandDispatch.knownCommands();
+	}
+
+	/** Static read-only-ness of a single command, for capability discovery. */
+	public static boolean isReadOnlyCommandStatic(String command) {
+		return CommandDispatch.isKnown(command) && CommandDispatch.isReadOnly(command);
+	}
 }

@@ -35,6 +35,7 @@ public class JadxServer {
 	private final Gson gson = new GsonBuilder().disableHtmlEscaping().create();
 	private volatile boolean running = true;
 	private ServerSocket serverSocket;
+	private HttpApiServer httpApiServer;
 	private final ExecutorService executor = Executors.newFixedThreadPool(MAX_THREADS);
 
 	public JadxServer(int port) {
@@ -60,6 +61,9 @@ public class JadxServer {
 
 		// Write PID file
 		core.writePidFile(port);
+
+		// Optional HTTP/JSON transport (headless API), off by default.
+		startHttpIfEnabled();
 
 		// Register shutdown hook
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -140,8 +144,41 @@ public class JadxServer {
 		out.flush();
 	}
 
+	private void startHttpIfEnabled() {
+		String httpPort = System.getProperty("jadx.server.http");
+		String httpPort2 = System.getProperty("jadx.server.http.port");
+		int http = 0;
+		if (httpPort != null && !httpPort.isBlank()) {
+			try {
+				http = "true".equalsIgnoreCase(httpPort) ? 8666 : Integer.parseInt(httpPort);
+			} catch (NumberFormatException e) {
+				http = 8666;
+			}
+		} else if (httpPort2 != null && !httpPort2.isBlank()) {
+			try {
+				http = Integer.parseInt(httpPort2);
+			} catch (NumberFormatException e) {
+				http = 8666;
+			}
+		}
+		if (http <= 0) {
+			return;
+		}
+		try {
+			httpApiServer = new HttpApiServer(core, http);
+			httpApiServer.start();
+			System.out.println("JADX HTTP API started on http://127.0.0.1:" + http
+					+ "  (GET /health, GET /capabilities, GET /openapi.json, POST /execute)");
+		} catch (Exception e) {
+			System.err.println("Failed to start JADX HTTP API: " + e.getMessage());
+		}
+	}
+
 	public void stop() {
 		running = false;
+		if (httpApiServer != null) {
+			httpApiServer.stop();
+		}
 		try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
 		core.stop();
 		executor.shutdownNow();

@@ -48,6 +48,10 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 
 	private boolean splitView = false;
 	private final JCheckBox splitCheckboxNormal;
+	private transient JTabbedPane splitLeftTabbedPane;
+	private transient JTabbedPane splitRightTabbedPane;
+	private transient CodePanel[] splitLeftPanels;
+	private transient CodePanel[] splitRightPanels;
 
 	public ClassCodeContentPanel(TabbedPane panel, JClass jCls) {
 		super(panel, jCls);
@@ -103,6 +107,8 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 	private void setupSplitPane() {
 		JTabbedPane leftTabbedPane = new JTabbedPane(JTabbedPane.BOTTOM);
 		JTabbedPane rightTabbedPane = new JTabbedPane(JTabbedPane.BOTTOM);
+		splitLeftTabbedPane = leftTabbedPane;
+		splitRightTabbedPane = rightTabbedPane;
 
 		CodePanel[] leftPanels = {
 				new CodePanel(new CodeArea(this, (JClass) node)), // Java
@@ -111,6 +117,7 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 				new CodePanel(new CodeArea(this, new JCodeMode((JClass) node, DecompilationMode.SIMPLE))), // Simple
 				new CodePanel(new CodeArea(this, new JCodeMode((JClass) node, DecompilationMode.FALLBACK))) // Fallback
 		};
+		splitLeftPanels = leftPanels;
 
 		CodePanel[] rightPanels = {
 				new CodePanel(new SmaliArea(this, (JClass) node, false)), // Smali
@@ -119,6 +126,7 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 				new CodePanel(new CodeArea(this, new JCodeMode((JClass) node, DecompilationMode.SIMPLE))), // Simple
 				new CodePanel(new CodeArea(this, new JCodeMode((JClass) node, DecompilationMode.FALLBACK))) // Fallback
 		};
+		splitRightPanels = rightPanels;
 
 		leftTabbedPane.add(leftPanels[0], NLS.str("tabs.code"));
 		leftTabbedPane.add(leftPanels[1], NLS.str("tabs.smali"));
@@ -221,13 +229,76 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 		return javaCodePanel;
 	}
 
+	public boolean isSplitView() {
+		return splitView;
+	}
+
+	/**
+	 * Programmatically toggle the split (Java | Smali) view, mirroring the
+	 * split-view checkbox. No-op when the requested state is already active.
+	 */
+	public void setSplitView(boolean enabled) {
+		if (splitView != enabled) {
+			initView(enabled);
+		}
+	}
+
 	public void switchPanel() {
 		boolean toSmali = areaTabbedPane.getSelectedComponent() == javaCodePanel;
 		areaTabbedPane.setSelectedComponent(toSmali ? smaliCodePanel : javaCodePanel);
 	}
 
 	public AbstractCodeArea getCurrentCodeArea() {
-		return ((CodePanel) areaTabbedPane.getSelectedComponent()).getCodeArea();
+		return getCurrentCodePanel().getCodeArea();
+	}
+
+	public CodePanel getCurrentCodePanel() {
+		if (splitView && splitLeftTabbedPane != null) {
+			return (CodePanel) splitLeftTabbedPane.getSelectedComponent();
+		}
+		return (CodePanel) areaTabbedPane.getSelectedComponent();
+	}
+
+	public AbstractCodeArea getCurrentCodeArea(String side) {
+		return getCurrentCodePanel(side).getCodeArea();
+	}
+
+	public CodePanel getCurrentCodePanel(String side) {
+		if (!splitView) {
+			if (side != null && !side.isBlank() && !"main".equalsIgnoreCase(side)) {
+				throw new IllegalArgumentException("side is only supported in split view");
+			}
+			return getCurrentCodePanel();
+		}
+		if (side == null || side.isBlank() || "left".equalsIgnoreCase(side)) {
+			return (CodePanel) splitLeftTabbedPane.getSelectedComponent();
+		}
+		if ("right".equalsIgnoreCase(side)) {
+			return (CodePanel) splitRightTabbedPane.getSelectedComponent();
+		}
+		throw new IllegalArgumentException("side must be left or right in split view");
+	}
+
+	public String getCurrentMode(String side) {
+		CodePanel panel = getCurrentCodePanel(side);
+		if (!splitView) {
+			return panel == smaliCodePanel ? "smali" : "java";
+		}
+		JTabbedPane tabs = "right".equalsIgnoreCase(side) ? splitRightTabbedPane : splitLeftTabbedPane;
+		int index = tabs.getSelectedIndex();
+		if (index == 0 && tabs == splitLeftTabbedPane) {
+			return "java";
+		}
+		if ((index == 1 && tabs == splitLeftTabbedPane) || index == 0 && tabs == splitRightTabbedPane) {
+			return "smali";
+		}
+		if ((index == 2 && tabs == splitLeftTabbedPane) || (index == 1 && tabs == splitRightTabbedPane)) {
+			return "smali_bytecode";
+		}
+		if ((index == 3 && tabs == splitLeftTabbedPane) || (index == 2 && tabs == splitRightTabbedPane)) {
+			return "simple";
+		}
+		return "fallback";
 	}
 
 	public AbstractCodeArea getSmaliCodeArea() {
@@ -235,7 +306,31 @@ public final class ClassCodeContentPanel extends AbstractCodeContentPanel implem
 	}
 
 	public void showSmaliPane() {
+		showSmaliPane(null);
+	}
+
+	public void showSmaliPane(String side) {
+		if (splitView) {
+			JTabbedPane tabs = "right".equalsIgnoreCase(side) ? splitRightTabbedPane : splitLeftTabbedPane;
+			int index = tabs == splitRightTabbedPane ? 0 : 1;
+			tabs.setSelectedIndex(index);
+			return;
+		}
 		areaTabbedPane.setSelectedComponent(smaliCodePanel);
+	}
+
+	public void showJavaPane() {
+		showJavaPane(null);
+	}
+
+	public void showJavaPane(String side) {
+		if (splitView) {
+			JTabbedPane tabs = "right".equalsIgnoreCase(side) ? splitRightTabbedPane : splitLeftTabbedPane;
+			int index = tabs == splitRightTabbedPane ? 2 : 0;
+			tabs.setSelectedIndex(index);
+			return;
+		}
+		areaTabbedPane.setSelectedComponent(javaCodePanel);
 	}
 
 	@Override

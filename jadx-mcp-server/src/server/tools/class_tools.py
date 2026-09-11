@@ -9,7 +9,7 @@ Author: Jafar Pathan (zinja-coder@github)
 License: See LICENSE file
 """
 
-from src.server.config import get_from_jadx, post_to_jadx
+from src.server.config import get_from_jadx, post_json_to_jadx, post_to_jadx
 from src.PaginationUtils import PaginationUtils
 
 
@@ -214,3 +214,61 @@ async def clear_cache() -> dict:
     Description: Resets the source code cache (use when switching APKs)
     """
     return await post_to_jadx("cache-clear")
+
+
+async def get_gui_state(include_code: bool = False, max_text_chars: int = 100000) -> dict:
+    """Read the semantic state of the live JADX GUI."""
+    return await get_from_jadx(
+        "gui/state",
+        {"include_code": str(include_code).lower(), "max_text_chars": max_text_chars},
+    )
+
+
+async def get_capabilities() -> dict:
+    """Discover what this live-GUI instance can do (mode, endpoints, GUI actions)."""
+    return await get_from_jadx("capabilities", {})
+
+
+async def perform_gui_action(
+    action: str,
+    class_name: str = "",
+    parameters: dict | None = None,
+) -> dict:
+    """Perform one semantic action in the live JADX GUI.
+
+    ``parameters`` contains action-specific fields such as ``method_name``,
+    ``line``/``offset``, or ``start``/``end``.  The action and explicit class
+    name arguments always win over values with the same key in that mapping.
+    """
+    payload = dict(parameters or {})
+    payload["action"] = action
+    if class_name:
+        payload["class_name"] = class_name
+    return await post_json_to_jadx("gui/action", payload)
+
+
+async def open_class_in_gui(class_name: str) -> dict:
+    """Open and select a class in the JADX GUI."""
+    return await perform_gui_action("open_class", class_name)
+
+
+async def select_gui_tab(class_name: str) -> dict:
+    """Select an already open class tab, opening it when necessary."""
+    return await perform_gui_action("select_tab", class_name)
+
+
+async def set_gui_code_mode(mode: str, class_name: str = "", side: str = "") -> dict:
+    """Switch the selected class editor between Java and Smali mode.
+
+    ``side`` selects which editor to change in split view: ""/"main" targets
+    the active editor, "left"/"right" target a specific split pane.
+    """
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in {"java", "smali"}:
+        return {"error": "mode must be 'java' or 'smali'"}
+    payload = {"action": f"show_{normalized_mode}"}
+    if class_name:
+        payload["class_name"] = class_name
+    if side:
+        payload["side"] = side
+    return await post_json_to_jadx("gui/action", payload)

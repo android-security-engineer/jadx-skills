@@ -103,6 +103,8 @@ public class ServerCore {
 					return CommandResult.success("pong", System.currentTimeMillis() - start);
 				case "status":
 					return CommandResult.success(buildStatus(), System.currentTimeMillis() - start);
+				case "capabilities":
+					return CommandResult.success(buildCapabilitiesDocument(), System.currentTimeMillis() - start);
 				case "session-open":
 					return handleSessionOpen(args, start);
 				case "session-close":
@@ -191,6 +193,7 @@ public class ServerCore {
 		switch (command) {
 			case "ping":
 			case "status":
+			case "capabilities":
 			case "session-open":
 			case "session-close":
 			case "session-list":
@@ -200,6 +203,113 @@ public class ServerCore {
 				return true;
 			default:
 				return false;
+		}
+	}
+
+	/**
+	 * @return the whole capability document for the headless analysis API, so a
+	 * client can discover what this instance can do without hard-coding a list.
+	 */
+	private Map<String, Object> buildCapabilitiesDocument() {
+		Map<String, Object> doc = new HashMap<>();
+		doc.put("mode", "headless");
+		doc.put("schema_version", 1);
+		doc.put("api_version", "1.0");
+		doc.put("requires_gui", false);
+		doc.put("summary",
+				"Headless JADX analysis service. Load APKs into named sessions and run static-analysis "
+						+ "commands with no GUI and no graphical environment required.");
+		doc.put("system_commands", buildSystemCommands());
+		doc.put("commands", buildCommandCapabilities());
+		return doc;
+	}
+
+	private java.util.List<Map<String, Object>> buildSystemCommands() {
+		java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+		addCommandCap(out, "ping", "system", false, "Health check, returns pong.");
+		addCommandCap(out, "status", "system", false, "Server status, memory, and session list.");
+		addCommandCap(out, "capabilities", "system", false, "This capability document.");
+		addCommandCap(out, "session-open", "session", false, "Load an APK/DEX into a new analysis session.");
+		addCommandCap(out, "session-close", "session", false, "Close an analysis session.");
+		addCommandCap(out, "session-list", "session", false, "List active analysis sessions.");
+		addCommandCap(out, "shutdown", "system", false, "Stop the server.");
+		addCommandCap(out, "cache-stats", "session", false, "Read cache statistics for a session.");
+		addCommandCap(out, "cache-clear", "session", false, "Clear the source cache for a session.");
+		return out;
+	}
+
+	private java.util.List<Map<String, Object>> buildCommandCapabilities() {
+		java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+		java.util.Set<String> commands = new java.util.TreeSet<>(ServerCommandDispatcher.knownCommands());
+		for (String command : commands) {
+			boolean readOnly = ServerCommandDispatcher.isReadOnlyCommandStatic(command);
+			addCommandCap(out, command, categorize(command), readOnly,
+					readOnly ? "Read-only analysis command." : "Command that mutates state or runs an external tool.");
+		}
+		return out;
+	}
+
+	private static void addCommandCap(java.util.List<Map<String, Object>> out, String name,
+			String kind, boolean readOnly, String description) {
+		Map<String, Object> entry = new HashMap<>();
+		entry.put("name", name);
+		entry.put("kind", kind);
+		entry.put("requires_session", !"ping|status|capabilities|session-open|session-close|session-list|shutdown"
+				.contains(name));
+		entry.put("read_only", readOnly);
+		entry.put("description", description);
+		out.add(entry);
+	}
+
+	private static String categorize(String command) {
+		if (command.endsWith("-scan") || command.contains("audit")) {
+			return "analysis";
+		}
+		if (command.startsWith("session-")) {
+			return "session";
+		}
+		switch (command) {
+			case "decompile":
+			case "smali":
+			case "line-map":
+			case "cfg":
+			case "class-detail":
+			case "class-inventory":
+			case "package-detail":
+			case "info":
+			case "list":
+				return "navigation";
+			case "rename":
+			case "reload":
+			case "comment":
+			case "export":
+			case "script":
+				return "mutation";
+			case "resources":
+			case "resource-inventory":
+			case "manifest-audit":
+			case "google-services-config":
+			case "network-security-config":
+				return "resource";
+			case "graph":
+			case "xrefs":
+			case "string-xref":
+			case "call-sites":
+			case "search":
+				return "analysis";
+			case "apktool":
+			case "adb":
+			case "frida":
+				return "external";
+			case "signature":
+			case "apk-signature":
+			case "sdk-inventory":
+			case "framework-detect":
+			case "packer-detect":
+			case "capability-report":
+				return "meta";
+			default:
+				return "analysis";
 		}
 	}
 
@@ -240,5 +350,17 @@ public class ServerCore {
 
 	public SessionManager getSessionManager() {
 		return sessionManager;
+	}
+
+	/** Public capability document, shared by the TCP/HTTP transports. */
+	public Map<String, Object> capabilitiesDocument() {
+		return buildCapabilitiesDocument();
+	}
+
+	/** Sorted list of every dispatchable command name, for discovery/docs. */
+	public java.util.List<String> commandNames() {
+		java.util.List<String> names = new java.util.ArrayList<>(ServerCommandDispatcher.knownCommands());
+		java.util.Collections.sort(names);
+		return names;
 	}
 }

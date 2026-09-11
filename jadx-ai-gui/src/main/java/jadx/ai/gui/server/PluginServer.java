@@ -44,7 +44,7 @@ public class PluginServer {
             // Configure and start Javalin
             app = Javalin.create(config -> {
                 config.showJavalinBanner = false;
-            }).start(port);
+            }).start("127.0.0.1", port);
 
             // Extract and store the underlying ServerSocketChannel (JDK class) JVM-wide
             // so future classloaders can close it even if the old classloader is broken
@@ -164,9 +164,17 @@ public class PluginServer {
         RefactoringRoutes refactoringRoutes = new RefactoringRoutes(mainWindow);
         DebugRoutes debugRoutes = new DebugRoutes(mainWindow);
         XrefsRoutes xrefsRoutes = new XrefsRoutes(mainWindow);
+        GuiRoutes guiRoutes = new GuiRoutes(mainWindow);
 
         // --- General & Health ---
         app.get("/health", generalRoutes::handleHealth);
+
+        // --- Capability discovery ---
+        app.get("/capabilities", ctx -> ctx.json(CapabilityRegistry.capabilitiesDocument()));
+
+        // --- Semantic GUI bridge ---
+        app.get("/gui/state", guiRoutes::handleState);
+        app.post("/gui/action", guiRoutes::handleAction);
 
         // --- Class & Code Navigation ---
         app.get("/current-class", classRoutes::handleCurrentClass);

@@ -46,6 +46,7 @@ public class GeneralRoutes {
             result.put("status", status);
             result.put("url", url);
 
+            ctx.json(result);
             logger.debug("JADX AI MCP Plugin: GOT HEALTH PING");
         } catch (Exception e) {
             JadxAIMCPPluginError.handleError(ctx, "Internal Error while trying to handle health ping request: " + e.getMessage(), e, logger);
