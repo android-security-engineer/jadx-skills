@@ -55,32 +55,32 @@ public class GuiRoutes {
 
     public void handleState(Context ctx) {
         try {
-            boolean includeCode = booleanQuery(ctx, "include_code", false);
-            int maxTextChars = intQuery(ctx, "max_text_chars", DEFAULT_MAX_TEXT_CHARS, 0, MAX_TEXT_CHARS);
+            boolean includeCode = GuiRequestUtils.booleanQuery(ctx, "include_code", false);
+            int maxTextChars = GuiRequestUtils.intQuery(ctx, "max_text_chars", DEFAULT_MAX_TEXT_CHARS, 0, MAX_TEXT_CHARS);
             ctx.json(runOnEdt(() -> buildState(includeCode, maxTextChars)));
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            JadxAIMCPPluginError.handleError(ctx, "Failed to read JADX GUI state: " + rootMessage(e), e, logger);
+            JadxAIMCPPluginError.handleError(ctx, "Failed to read JADX GUI state: " + GuiRequestUtils.rootMessage(e), e, logger);
         }
     }
 
     public void handleAction(Context ctx) {
         try {
-            JsonNode request = readRequest(ctx);
-            String action = requiredText(request, "action");
+            JsonNode request = GuiRequestUtils.readRequest(ctx, OBJECT_MAPPER);
+            String action = GuiRequestUtils.requiredText(request, "action");
             Map<String, Object> result = runOnEdt(() -> executeAction(action, request));
             ctx.json(result);
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            JadxAIMCPPluginError.handleError(ctx, "Failed to perform JADX GUI action: " + rootMessage(e), e, logger);
+            JadxAIMCPPluginError.handleError(ctx, "Failed to perform JADX GUI action: " + GuiRequestUtils.rootMessage(e), e, logger);
         }
     }
 
     private Map<String, Object> executeAction(String action, JsonNode request) {
         String normalizedAction = action.trim().toLowerCase(Locale.ROOT);
-        String className = optionalText(request, "class_name");
+        String className = GuiRequestUtils.optionalText(request, "class_name");
         JClass node;
         switch (normalizedAction) {
             case "open_class":
@@ -114,19 +114,19 @@ public class GuiRoutes {
                 break;
             case "show_smali":
                 selectClassIfProvided(className);
-                setCodeMode("smali", optionalText(request, "side"));
+                setCodeMode("smali", GuiRequestUtils.optionalText(request, "side"));
                 break;
             case "show_java":
                 selectClassIfProvided(className);
-                setCodeMode("java", optionalText(request, "side"));
+                setCodeMode("java", GuiRequestUtils.optionalText(request, "side"));
                 break;
             case "set_editor_mode":
                 selectClassIfProvided(className);
-                setCodeMode(requiredText(request, "mode"), optionalText(request, "side"));
+                setCodeMode(GuiRequestUtils.requiredText(request, "mode"), GuiRequestUtils.optionalText(request, "side"));
                 break;
             case "toggle_split_view":
                 selectClassIfProvided(className);
-                setSplitView(optionalBoolean(request, "enabled", !isSplitView()));
+                setSplitView(GuiRequestUtils.optionalBoolean(request, "enabled", !isSplitView()));
                 break;
             case "goto_location":
                 selectClassIfProvided(className);
@@ -282,10 +282,10 @@ public class GuiRoutes {
         int length = codeArea.getDocument().getLength();
         int offset;
         if (request.has("offset")) {
-            offset = requiredInt(request, "offset");
+            offset = GuiRequestUtils.requiredInt(request, "offset");
         } else {
-            int line = requiredInt(request, "line");
-            int column = optionalInt(request, "column", 0);
+            int line = GuiRequestUtils.requiredInt(request, "line");
+            int column = GuiRequestUtils.optionalInt(request, "column", 0);
             if (line < 1 || column < 0) {
                 throw new IllegalArgumentException("line must be >= 1 and column must be >= 0");
             }
@@ -309,8 +309,8 @@ public class GuiRoutes {
 
     private void setSelection(JsonNode request) {
         AbstractCodeArea codeArea = requireCurrentCodeArea();
-        int start = requiredInt(request, "start");
-        int end = requiredInt(request, "end");
+        int start = GuiRequestUtils.requiredInt(request, "start");
+        int end = GuiRequestUtils.requiredInt(request, "end");
         int length = codeArea.getDocument().getLength();
         if (start < 0 || end < start || end > length) {
             throw new IllegalArgumentException("selection must satisfy 0 <= start <= end <= " + length);
@@ -321,13 +321,13 @@ public class GuiRoutes {
 
     private void search(JsonNode request) {
         AbstractCodeArea codeArea = requireCurrentCodeArea();
-        String query = requiredText(request, "query");
-        boolean caseSensitive = optionalBoolean(request, "case_sensitive", false);
+        String query = GuiRequestUtils.requiredText(request, "query");
+        boolean caseSensitive = GuiRequestUtils.optionalBoolean(request, "case_sensitive", false);
         String text = codeArea.getText();
         int start = Math.min(codeArea.getCaretPosition(), text.length());
-        int match = findText(text, query, start, caseSensitive);
+        int match = GuiRequestUtils.findText(text, query, start, caseSensitive);
         if (match < 0 && start > 0) {
-            match = findText(text, query, 0, caseSensitive);
+            match = GuiRequestUtils.findText(text, query, 0, caseSensitive);
         }
         if (match < 0) {
             throw new IllegalArgumentException("Text not found: " + query);
@@ -335,18 +335,6 @@ public class GuiRoutes {
         codeArea.scrollToPos(match);
         codeArea.select(match, match + query.length());
         codeArea.requestFocusInWindow();
-    }
-
-    private static int findText(String text, String query, int from, boolean caseSensitive) {
-        if (caseSensitive) {
-            return text.indexOf(query, from);
-        }
-        for (int i = from; i <= text.length() - query.length(); i++) {
-            if (text.regionMatches(true, i, query, 0, query.length())) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private AbstractCodeArea requireCurrentCodeArea() {
@@ -362,9 +350,9 @@ public class GuiRoutes {
     }
 
     private JMethod requireMethod(JsonNode request) {
-        JClass cls = requireClass(optionalText(request, "class_name"));
-        String methodName = requiredText(request, "method_name");
-        String methodSignature = optionalText(request, "method_signature");
+        JClass cls = requireClass(GuiRequestUtils.optionalText(request, "class_name"));
+        String methodName = GuiRequestUtils.requiredText(request, "method_name");
+        String methodSignature = GuiRequestUtils.optionalText(request, "method_signature");
         int signatureStart = methodName.indexOf('(');
         if (signatureStart >= 0 && methodSignature == null) {
             methodSignature = methodName.substring(signatureStart);
@@ -391,8 +379,8 @@ public class GuiRoutes {
     }
 
     private JField requireField(JsonNode request) {
-        JClass cls = requireClass(optionalText(request, "class_name"));
-        String fieldName = requiredText(request, "field_name");
+        JClass cls = requireClass(GuiRequestUtils.optionalText(request, "class_name"));
+        String fieldName = GuiRequestUtils.requiredText(request, "field_name");
         cls.update();
         for (JavaField field : cls.getCls().getFields()) {
             if (fieldName.equals(field.getName()) || fieldName.equals(field.getFullName())) {
@@ -403,13 +391,13 @@ public class GuiRoutes {
     }
 
     private JNode resolveTreeNode(JsonNode request) {
-        if (optionalText(request, "method_name") != null) {
+        if (GuiRequestUtils.optionalText(request, "method_name") != null) {
             return requireMethod(request);
         }
-        if (optionalText(request, "field_name") != null) {
+        if (GuiRequestUtils.optionalText(request, "field_name") != null) {
             return requireField(request);
         }
-        return requireClass(optionalText(request, "class_name"));
+        return requireClass(GuiRequestUtils.optionalText(request, "class_name"));
     }
 
     private TreePath treePathFor(JNode node) {
@@ -504,90 +492,6 @@ public class GuiRoutes {
         ((ClassCodeContentPanel) panel).setSplitView(enabled);
     }
 
-    private JsonNode readRequest(Context ctx) {
-        String body = ctx.body();
-        if (body == null || body.isBlank()) {
-            throw new IllegalArgumentException("JSON request body is required");
-        }
-        try {
-            JsonNode request = OBJECT_MAPPER.readTree(body);
-            if (request == null || !request.isObject()) {
-                throw new IllegalArgumentException("JSON request body must be an object");
-            }
-            return request;
-        } catch (IllegalArgumentException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid JSON request body: " + e.getMessage(), e);
-        }
-    }
-
-    private static String requiredText(JsonNode object, String field) {
-        String value = optionalText(object, field);
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(field + " is required");
-        }
-        return value;
-    }
-
-    private static String optionalText(JsonNode object, String field) {
-        JsonNode value = object.get(field);
-        return value == null || value.isNull() ? null : value.asText();
-    }
-
-    private static int requiredInt(JsonNode object, String field) {
-        JsonNode value = object.get(field);
-        if (value == null || !value.isIntegralNumber()) {
-            throw new IllegalArgumentException(field + " must be an integer");
-        }
-        return value.intValue();
-    }
-
-    private static int optionalInt(JsonNode object, String field, int defaultValue) {
-        return object.has(field) ? requiredInt(object, field) : defaultValue;
-    }
-
-    private static boolean optionalBoolean(JsonNode object, String field, boolean defaultValue) {
-        JsonNode value = object.get(field);
-        if (value == null || value.isNull()) {
-            return defaultValue;
-        }
-        if (!value.isBoolean()) {
-            throw new IllegalArgumentException(field + " must be a boolean");
-        }
-        return value.booleanValue();
-    }
-
-    private static boolean booleanQuery(Context ctx, String name, boolean defaultValue) {
-        String value = ctx.queryParam(name);
-        if (value == null || value.isBlank()) {
-            return defaultValue;
-        }
-        if ("true".equalsIgnoreCase(value)) {
-            return true;
-        }
-        if ("false".equalsIgnoreCase(value)) {
-            return false;
-        }
-        throw new IllegalArgumentException(name + " must be true or false");
-    }
-
-    private static int intQuery(Context ctx, String name, int defaultValue, int min, int max) {
-        String value = ctx.queryParam(name);
-        if (value == null || value.isBlank()) {
-            return defaultValue;
-        }
-        try {
-            int parsed = Integer.parseInt(value);
-            if (parsed < min || parsed > max) {
-                throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
-            }
-            return parsed;
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(name + " must be an integer", e);
-        }
-    }
-
     private static <T> T runOnEdt(Callable<T> callable) throws Exception {
         if (SwingUtilities.isEventDispatchThread()) {
             return callable.call();
@@ -608,11 +512,4 @@ public class GuiRoutes {
         }
     }
 
-    private static String rootMessage(Throwable error) {
-        Throwable current = error;
-        while (current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current.getMessage() == null ? current.getClass().getSimpleName() : current.getMessage();
-    }
 }

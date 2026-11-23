@@ -3,8 +3,6 @@ package jadx.ai.cli.server;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import jadx.ai.cli.commands.CommandDispatch;
-
 /**
  * Static OpenAPI 3.0 description of the headless HTTP API ({@link HttpApiServer}).
  * Served at {@code GET /openapi.json} so general-purpose HTTP tooling and AI
@@ -79,10 +77,5 @@ final class OpenApiSpec {
 						"command", Map.of("type", "string"),
 						"error", Map.of("type", "object"),
 						"duration_ms", Map.of("type", "integer")));
-	}
-
-	@SuppressWarnings("unused")
-	private static Object commandCount() {
-		return CommandDispatch.knownCommands().size();
 	}
 }

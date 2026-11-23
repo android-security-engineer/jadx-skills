@@ -1,6 +1,7 @@
 plugins {
 	id("jadx-library")
 	id("com.gradleup.shadow") version "8.3.8"
+	jacoco
 }
 
 // jadx-ai-gui is a faithful port of zinja-coder/jadx-ai-mcp (Apache 2.0) adapted into
@@ -29,4 +30,45 @@ java {
 
 tasks.withType<JavaCompile> {
 	options.release.set(17)
+}
+
+jacoco {
+	toolVersion = "0.8.12"
+}
+
+tasks.test {
+	// Headless: GUI API tests must not require a real display.
+	systemProperty("java.awt.headless", "true")
+}
+
+tasks.jacocoTestReport {
+	dependsOn(tasks.test)
+	reports {
+		xml.required.set(true)
+		html.required.set(true)
+		csv.required.set(false)
+	}
+}
+
+// Fail the build when the GUI API production sources fall below full coverage.
+tasks.register<JacocoCoverageVerification>("jacocoApiCoverageCheck") {
+	dependsOn(tasks.test)
+	executionData(files("${layout.buildDirectory.get().asFile}/jacoco/test.exec"))
+	val mainOutput = sourceSets.main.get().output
+	classDirectories.setFrom(mainOutput.asFileTree.matching {
+		// Keep the enforced unit-test surface to the currently headless-testable API classes.
+		include("jadx/ai/gui/server/CapabilityRegistry.class")
+		include("jadx/ai/gui/server/routes/GeneralRoutes.class")
+		include("jadx/ai/gui/server/routes/GuiRequestUtils.class")
+	})
+	sourceDirectories.setFrom(sourceSets.main.get().allSource)
+	violationRules {
+		rule {
+		limit {
+			counter = "LINE"
+			value = "COVEREDRATIO"
+			minimum = "1.0".toBigDecimal()
+		}
+		}
+	}
 }

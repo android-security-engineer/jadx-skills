@@ -71,6 +71,55 @@ class HttpApiServerTest {
 	}
 
 	@Test
+	void commandsEndpointListsEveryDispatchableName() throws Exception {
+		Map<String, Object> commands = getJson("/commands");
+		assertEquals(true, commands.get("ok"));
+		assertEquals("commands", commands.get("command"));
+		java.util.List<?> data = (java.util.List<?>) commands.get("data");
+		assertFalse(data.isEmpty());
+		assertTrue(data.contains("info"));
+		// Sorted, so deterministic.
+		assertEquals(data, data.stream().sorted().collect(java.util.stream.Collectors.toList()));
+	}
+
+	@Test
+	void executeRejectsNonPostWithMethodNotAllowed() throws Exception {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/execute"))
+				.GET().build();
+		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+		assertEquals(405, response.statusCode());
+		Map<String, Object> body = gson.fromJson(response.body(), new TypeToken<Map<String, Object>>() { }.getType());
+		assertEquals(false, body.get("ok"));
+		assertTrue(String.valueOf(body.get("error")).contains("POST"));
+	}
+
+	@Test
+	void executeRejectsMissingAndBlankCommandWithBadRequest() throws Exception {
+		Map<String, Object> missing = postJsonNoStatusAssert("/execute", "{}");
+		assertEquals(false, missing.get("ok"));
+		assertEquals("MISSING_COMMAND", ((Map<?, ?>) missing.get("error")).get("code"));
+
+		Map<String, Object> blank = postJsonNoStatusAssert("/execute", "{\"command\":\"   \"}");
+		assertEquals(false, blank.get("ok"));
+		assertEquals("MISSING_COMMAND", ((Map<?, ?>) blank.get("error")).get("code"));
+	}
+
+	@Test
+	void executeReportsBadRequestOnMalformedJson() throws Exception {
+		Map<String, Object> malformed = postJson("/execute", "{not json");
+		assertEquals(false, malformed.get("ok"));
+		assertEquals("BAD_REQUEST", ((Map<?, ?>) malformed.get("error")).get("code"));
+	}
+
+	@Test
+	void optionsRequestReturnsNoContent() throws Exception {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/execute"))
+				.method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+		assertEquals(204, response.statusCode());
+	}
+
+	@Test
 	void executeUsesUniformEnvelopeAndReportsBadCommand() throws Exception {
 		Map<String, Object> ping = postJson("/execute", "{\"command\":\"ping\",\"args\":{}}");
 		assertEquals(true, ping.get("ok"));
@@ -110,11 +159,20 @@ class HttpApiServerTest {
 	}
 
 	private Map<String, Object> postJson(String path, String body) throws Exception {
+		HttpResponse<String> response = sendJson(path, body);
+		assertEquals(HttpURLConnection.HTTP_OK, response.statusCode());
+		return gson.fromJson(response.body(), new TypeToken<Map<String, Object>>() { }.getType());
+	}
+
+	private Map<String, Object> postJsonNoStatusAssert(String path, String body) throws Exception {
+		HttpResponse<String> response = sendJson(path, body);
+		return gson.fromJson(response.body(), new TypeToken<Map<String, Object>>() { }.getType());
+	}
+
+	private HttpResponse<String> sendJson(String path, String body) throws Exception {
 		HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
 				.header("Content-Type", "application/json")
 				.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
-		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-		assertEquals(HttpURLConnection.HTTP_OK, response.statusCode());
-		return gson.fromJson(response.body(), new TypeToken<Map<String, Object>>() { }.getType());
+		return client.send(request, HttpResponse.BodyHandlers.ofString());
 	}
 }

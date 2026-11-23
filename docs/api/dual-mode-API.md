@@ -44,7 +44,7 @@ HTTP 端点（`http://127.0.0.1:8650`）：
 
 ### MCP 桥接
 
-`jadx-mcp-server` 额外工具：`get_capabilities`、`get_gui_state`、`open_class_in_gui`、`select_gui_tab`、`set_gui_code_mode(mode, class_name, side)`、`perform_gui_action`。
+`jadx-mcp-server` 额外工具：`get_capabilities`、`get_gui_state`、`open_class_in_gui`、`select_gui_tab`、`set_gui_code_mode(mode, class_name, side)`、`perform_gui_action`，以及 10 个便捷 wrapper（均已对真机 GUI 逐项验证）：`close_gui_tab`、`select_tree_node_in_gui`、`select_method_in_gui(method_name, class_name, method_signature)`、`select_field_in_gui`、`goto_location_in_gui(line/offset/column)`、`set_selection_in_gui`、`search_in_gui_editor`、`toggle_split_view_in_gui`、`expand_tree_in_gui`、`collapse_tree_in_gui`。
 
 ---
 

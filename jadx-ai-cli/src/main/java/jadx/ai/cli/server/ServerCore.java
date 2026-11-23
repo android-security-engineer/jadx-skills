@@ -50,9 +50,10 @@ public class ServerCore {
 	public CommandResult executeCommand(String command, Map<String, Object> args) {
 		long start = System.currentTimeMillis();
 
-		// System commands don't need a session
-		if (isSystemCommand(command)) {
-			return executeSystemCommand(command, args, start);
+		// System commands short-circuit; null means "not a system command" → fall through.
+		CommandResult systemResult = executeSystemCommand(command, args, start);
+		if (systemResult != null) {
+			return systemResult;
 		}
 
 		// Resolve session for APK-specific commands
@@ -118,7 +119,7 @@ public class ServerCore {
 				case "cache-clear":
 					return handleCacheClear(args, start);
 				default:
-					return CommandResult.error("Unknown system command: " + command, System.currentTimeMillis() - start);
+					return null;
 			}
 		} catch (Exception e) {
 			return CommandResult.error(e, System.currentTimeMillis() - start);
@@ -189,23 +190,6 @@ public class ServerCore {
 		return CommandResult.success(result, System.currentTimeMillis() - start);
 	}
 
-	private boolean isSystemCommand(String command) {
-		switch (command) {
-			case "ping":
-			case "status":
-			case "capabilities":
-			case "session-open":
-			case "session-close":
-			case "session-list":
-			case "shutdown":
-			case "cache-stats":
-			case "cache-clear":
-				return true;
-			default:
-				return false;
-		}
-	}
-
 	/**
 	 * @return the whole capability document for the headless analysis API, so a
 	 * client can discover what this instance can do without hard-coding a list.
@@ -264,9 +248,6 @@ public class ServerCore {
 	private static String categorize(String command) {
 		if (command.endsWith("-scan") || command.contains("audit")) {
 			return "analysis";
-		}
-		if (command.startsWith("session-")) {
-			return "session";
 		}
 		switch (command) {
 			case "decompile":

@@ -9,7 +9,7 @@ import jadx.ai.gui.utils.JadxAIMCPBanner;
 import jadx.ai.gui.utils.PaginationUtils;
 import jadx.ai.gui.server.routes.*; // MCP tool call's request handlers
 
-public class PluginServer {
+public class PluginServer implements HealthServer {
     private static final Logger logger = LoggerFactory.getLogger(PluginServer.class);
     // JVM-wide key to store the ServerSocketChannel for cross-classloader shutdown
     private static final String JVM_SERVER_KEY = "jadx-ai-mcp-server-channel";
@@ -137,9 +137,7 @@ public class PluginServer {
         }
     }
 
-    /**
-     * @return boolean True if server is running, false otherwise
-     */
+    @Override
     public boolean isRunning() {
         return isRunning;
     }
@@ -147,6 +145,7 @@ public class PluginServer {
     /**
      * @return int The port number the server is configured to listen on
      */
+    @Override
     public int getPort() {
         return port;
     }

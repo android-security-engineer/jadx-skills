@@ -257,6 +257,111 @@ async def select_gui_tab(class_name: str) -> dict:
     return await perform_gui_action("select_tab", class_name)
 
 
+async def close_gui_tab(class_name: str) -> dict:
+    """Close a class tab in the JADX GUI."""
+    return await perform_gui_action("close_tab", class_name)
+
+
+async def select_tree_node_in_gui(class_name: str) -> dict:
+    """Highlight a class in the JADX project tree without switching tabs."""
+    return await perform_gui_action("select_tree_node", class_name)
+
+
+async def select_method_in_gui(
+    method_name: str,
+    class_name: str = "",
+    method_signature: str = "",
+) -> dict:
+    """Select a method in the JADX GUI: opens its class tab, highlights the tree
+    node, and jumps the editor caret to the method."""
+    parameters: dict = {"method_name": method_name}
+    if method_signature:
+        parameters["method_signature"] = method_signature
+    return await perform_gui_action("select_method", class_name, parameters)
+
+
+async def select_field_in_gui(
+    field_name: str,
+    class_name: str = "",
+) -> dict:
+    """Select a field in the JADX GUI: opens its class tab, highlights the tree
+    node, and jumps the editor caret to the field."""
+    return await perform_gui_action("select_field", class_name, {"field_name": field_name})
+
+
+async def goto_location_in_gui(
+    line: int = 0,
+    offset: int = -1,
+    column: int = 0,
+    class_name: str = "",
+) -> dict:
+    """Move the editor caret to a line/column (1-based line) or an absolute
+    character offset. Pass ``offset`` for offset mode, otherwise line mode."""
+    parameters: dict = {}
+    if offset >= 0:
+        parameters["offset"] = offset
+    else:
+        parameters["line"] = line
+        parameters["column"] = column
+    return await perform_gui_action("goto_location", class_name, parameters)
+
+
+async def set_selection_in_gui(
+    start: int,
+    end: int,
+    class_name: str = "",
+) -> dict:
+    """Select the [start, end) character range in the class editor."""
+    return await perform_gui_action("set_selection", class_name, {"start": start, "end": end})
+
+
+async def search_in_gui_editor(
+    query: str,
+    class_name: str = "",
+    case_sensitive: bool = False,
+) -> dict:
+    """Find text in the current class editor (wraps around) and select the match."""
+    return await perform_gui_action(
+        "search", class_name, {"query": query, "case_sensitive": case_sensitive}
+    )
+
+
+async def toggle_split_view_in_gui(class_name: str = "", enabled: bool | None = None) -> dict:
+    """Toggle (or explicitly set) the split Java/Smali editor view."""
+    parameters: dict = {}
+    if enabled is not None:
+        parameters["enabled"] = enabled
+    return await perform_gui_action("toggle_split_view", class_name, parameters)
+
+
+async def expand_tree_in_gui(
+    class_name: str = "",
+    method_name: str = "",
+    field_name: str = "",
+) -> dict:
+    """Expand the project-tree node for a class, method, or field."""
+    parameters: dict = {}
+    if method_name:
+        parameters["method_name"] = method_name
+    if field_name:
+        parameters["field_name"] = field_name
+    return await perform_gui_action("expand_tree", class_name, parameters)
+
+
+async def collapse_tree_in_gui(
+    class_name: str = "",
+    method_name: str = "",
+    field_name: str = "",
+) -> dict:
+    """Collapse the project-tree node for a class, method, or field."""
+    parameters: dict = {}
+    if method_name:
+        parameters["method_name"] = method_name
+    if field_name:
+        parameters["field_name"] = field_name
+    return await perform_gui_action("collapse_tree", class_name, parameters)
+
+
 async def set_gui_code_mode(mode: str, class_name: str = "", side: str = "") -> dict:
     """Switch the selected class editor between Java and Smali mode.
 

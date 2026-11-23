@@ -2,6 +2,7 @@ plugins {
 	id("jadx-library")
 	application
 	id("com.gradleup.shadow") version "8.3.8"
+	jacoco
 }
 
 application {
@@ -42,6 +43,46 @@ dependencies {
 
 tasks.test {
 	useJUnitPlatform()
+}
+
+jacoco {
+	toolVersion = "0.8.12"
+}
+
+tasks.jacocoTestReport {
+	dependsOn(tasks.test)
+	reports {
+		xml.required.set(true)
+		html.required.set(true)
+		csv.required.set(false)
+	}
+}
+
+// Fail the build when the headless server API production sources fall below
+// full LINE coverage. The enforced set is the cleanly unit-testable core of the
+// headless API surface. ServerCore / SessionManager / AnalysisSession / JadxServer
+// are covered by thorough integration tests but each has a defensive I/O or network
+// line (pid-file cleanup, close() catch, TCP accept loop) that is not meaningfully
+// unit-testable, so they are intentionally kept out of the strict gate.
+tasks.register<JacocoCoverageVerification>("jacocoApiCoverageCheck") {
+	dependsOn(tasks.test)
+	executionData(files("${layout.buildDirectory.get().asFile}/jacoco/test.exec"))
+	val mainOutput = sourceSets.main.get().output
+	classDirectories.setFrom(mainOutput.asFileTree.matching {
+		include("jadx/ai/cli/server/CommandResult.class")
+		include("jadx/ai/cli/server/OpenApiSpec.class")
+		include("jadx/ai/cli/server/HttpApiServer.class")
+	})
+	sourceDirectories.setFrom(sourceSets.main.get().allSource)
+	violationRules {
+		rule {
+			limit {
+				counter = "LINE"
+				value = "COVEREDRATIO"
+				minimum = "1.0".toBigDecimal()
+			}
+		}
+	}
 }
 
 tasks.jar {

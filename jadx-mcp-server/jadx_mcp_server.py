@@ -59,7 +59,10 @@ from src.server.tools.class_tools import (
     get_all_classes, get_methods_of_class, get_fields_of_class, get_smali_of_class,
     get_main_application_classes_names, get_main_application_classes_code, get_main_activity_class,
     get_package_tree, get_cache_stats, clear_cache,
-    get_gui_state, get_capabilities, open_class_in_gui, select_gui_tab, set_gui_code_mode, perform_gui_action
+    get_gui_state, get_capabilities, open_class_in_gui, select_gui_tab, set_gui_code_mode, perform_gui_action,
+    close_gui_tab, select_tree_node_in_gui, select_method_in_gui, select_field_in_gui,
+    goto_location_in_gui, set_selection_in_gui, search_in_gui_editor,
+    toggle_split_view_in_gui, expand_tree_in_gui, collapse_tree_in_gui,
 )
 from src.server.tools.search_tools import (
     get_method_by_name, search_method_by_name, search_classes_by_keyword
@@ -295,6 +298,75 @@ async def perform_gui_action(
 ) -> dict:
     """Perform a semantic GUI action in JADX with action-specific parameters."""
     return await tools.class_tools.perform_gui_action(action, class_name, parameters)
+
+
+@mcp.tool()
+async def close_gui_tab(class_name: str) -> dict:
+    """Close a class tab in the JADX GUI."""
+    return await tools.class_tools.close_gui_tab(class_name)
+
+
+@mcp.tool()
+async def select_tree_node_in_gui(class_name: str) -> dict:
+    """Highlight a class in the JADX project tree without switching tabs."""
+    return await tools.class_tools.select_tree_node_in_gui(class_name)
+
+
+@mcp.tool()
+async def select_method_in_gui(
+    method_name: str,
+    class_name: str = "",
+    method_signature: str = "",
+) -> dict:
+    """Select a method in the JADX GUI: opens its tab, highlights the tree node, jumps the caret."""
+    return await tools.class_tools.select_method_in_gui(method_name, class_name, method_signature)
+
+
+@mcp.tool()
+async def select_field_in_gui(field_name: str, class_name: str = "") -> dict:
+    """Select a field in the JADX GUI: opens its tab, highlights the tree node, jumps the caret."""
+    return await tools.class_tools.select_field_in_gui(field_name, class_name)
+
+
+@mcp.tool()
+async def goto_location_in_gui(
+    line: int = 0,
+    offset: int = -1,
+    column: int = 0,
+    class_name: str = "",
+) -> dict:
+    """Move the editor caret to a line/column (1-based line) or absolute character offset."""
+    return await tools.class_tools.goto_location_in_gui(line, offset, column, class_name)
+
+
+@mcp.tool()
+async def set_selection_in_gui(start: int, end: int, class_name: str = "") -> dict:
+    """Select the [start, end) character range in the class editor."""
+    return await tools.class_tools.set_selection_in_gui(start, end, class_name)
+
+
+@mcp.tool()
+async def search_in_gui_editor(query: str, class_name: str = "", case_sensitive: bool = False) -> dict:
+    """Find text in the current class editor (wraps around) and select the match."""
+    return await tools.class_tools.search_in_gui_editor(query, class_name, case_sensitive)
+
+
+@mcp.tool()
+async def toggle_split_view_in_gui(class_name: str = "", enabled: bool = None) -> dict:
+    """Toggle (or explicitly set) the split Java/Smali editor view."""
+    return await tools.class_tools.toggle_split_view_in_gui(class_name, enabled)
+
+
+@mcp.tool()
+async def expand_tree_in_gui(class_name: str = "", method_name: str = "", field_name: str = "") -> dict:
+    """Expand the project-tree node for a class, method, or field."""
+    return await tools.class_tools.expand_tree_in_gui(class_name, method_name, field_name)
+
+
+@mcp.tool()
+async def collapse_tree_in_gui(class_name: str = "", method_name: str = "", field_name: str = "") -> dict:
+    """Collapse the project-tree node for a class, method, or field."""
+    return await tools.class_tools.collapse_tree_in_gui(class_name, method_name, field_name)
 
 
 @mcp.tool()

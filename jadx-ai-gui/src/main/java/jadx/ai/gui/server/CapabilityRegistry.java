@@ -34,6 +34,7 @@ public final class CapabilityRegistry {
 				"Live JADX GUI automation + navigation over HTTP. Read the current project, "
 						+ "navigate classes/methods/fields, and drive the editor semantically.");
 		doc.put("capabilities", buildCapabilities());
+		doc.put("gui_actions", buildGuiActions());
 		return doc;
 	}
 
@@ -83,6 +84,51 @@ public final class CapabilityRegistry {
 		add(caps, "cache_clear", "system", "Reset the source cache.");
 
 		return caps;
+	}
+
+	/** Every action name accepted by {@code POST /gui/action}, with its parameters. */
+	private static List<Map<String, Object>> buildGuiActions() {
+		List<Map<String, Object>> actions = new ArrayList<>();
+		action(actions, "open_class", "Open and select a class tab; highlights the tree node.",
+				List.of("class_name*"));
+		action(actions, "select_tab", "Select an already open class tab.",
+				List.of("class_name*"));
+		action(actions, "close_tab", "Close a class tab.",
+				List.of("class_name*"));
+		action(actions, "select_tree_node", "Highlight a class in the project tree without switching tabs.",
+				List.of("class_name*"));
+		action(actions, "select_method", "Select a method: opens its tab, highlights the tree node, jumps the caret.",
+				List.of("method_name*", "class_name", "method_signature"));
+		action(actions, "select_field", "Select a field: opens its tab, highlights the tree node, jumps the caret.",
+				List.of("field_name*", "class_name"));
+		action(actions, "show_smali", "Switch the editor to Smali mode.",
+				List.of("class_name", "side"));
+		action(actions, "show_java", "Switch the editor to Java mode.",
+				List.of("class_name", "side"));
+		action(actions, "set_editor_mode", "Switch the editor mode explicitly.",
+				List.of("mode*", "class_name", "side"));
+		action(actions, "toggle_split_view", "Toggle (or explicitly set) the split Java/Smali view.",
+				List.of("enabled", "class_name"));
+		action(actions, "goto_location", "Move the caret: offset mode, or line/column mode (1-based line).",
+				List.of("offset | line* + column", "class_name"));
+		action(actions, "set_selection", "Select the [start, end) character range in the editor.",
+				List.of("start*", "end*", "class_name"));
+		action(actions, "search", "Find text in the editor (wraps around) and select the match.",
+				List.of("query*", "case_sensitive", "class_name"));
+		action(actions, "expand_tree", "Expand the project-tree node for a class, method, or field.",
+				List.of("class_name", "method_name", "field_name"));
+		action(actions, "collapse_tree", "Collapse the project-tree node for a class, method, or field.",
+				List.of("class_name", "method_name", "field_name"));
+		return actions;
+	}
+
+	private static void action(List<Map<String, Object>> actions, String name, String description,
+			List<String> parameters) {
+		Map<String, Object> entry = new LinkedHashMap<>();
+		entry.put("name", name);
+		entry.put("description", description);
+		entry.put("parameters", parameters);
+		actions.add(entry);
 	}
 
 	private static void add(List<Map<String, Object>> caps, String name, String kind, String description) {

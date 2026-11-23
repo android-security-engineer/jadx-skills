@@ -114,7 +114,10 @@ public class HttpApiServer {
 		try {
 			String raw = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 			Map<String, Object> request = gson.fromJson(raw, Map.class);
-			String command = request == null ? null : String.valueOf(request.get("command"));
+			Object commandObj = request == null ? null : request.get("command");
+			// Preserve null (do not let String.valueOf turn it into "null") so the
+			// empty-command guard below is actually reachable.
+			String command = commandObj == null ? null : String.valueOf(commandObj);
 			Object argsObj = request == null ? null : request.get("args");
 			Map<String, Object> args = argsObj instanceof Map ? (Map<String, Object>) argsObj : new LinkedHashMap<>();
 			if (command == null || command.isBlank()) {

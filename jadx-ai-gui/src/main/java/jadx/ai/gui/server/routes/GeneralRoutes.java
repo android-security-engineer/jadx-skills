@@ -10,15 +10,20 @@ import org.slf4j.LoggerFactory;
 import java.util.HashMap;
 import java.util.Map;
 
+import jadx.ai.gui.server.HealthServer;
 import jadx.ai.gui.server.PluginServer;
 import jadx.ai.gui.utils.JadxAIMCPPluginError;
 
 public class GeneralRoutes {
     private static final Logger logger = LoggerFactory.getLogger(GeneralRoutes.class);
     private final MainWindow mainWindow;
-    private final PluginServer server;
+    private final HealthServer server;
 
     public GeneralRoutes(MainWindow mainWindow, int port, PluginServer server) {
+        this(mainWindow, server);
+    }
+
+    GeneralRoutes(MainWindow mainWindow, HealthServer server) {
         this.mainWindow = mainWindow;
         this.server = server;
     }
