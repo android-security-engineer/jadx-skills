@@ -31,8 +31,6 @@ import jadx.api.plugins.input.data.annotations.EncodedValue;
 import jadx.api.plugins.input.data.attributes.JadxAttrType;
 import jadx.api.plugins.input.data.attributes.types.AnnotationDefaultAttr;
 import jadx.api.plugins.input.data.attributes.types.AnnotationDefaultClassAttr;
-import jadx.api.plugins.input.data.attributes.types.InnerClassesAttr;
-import jadx.api.plugins.input.data.attributes.types.InnerClsInfo;
 import jadx.api.plugins.input.data.attributes.types.SourceFileAttr;
 import jadx.api.plugins.input.data.impl.ListConsumer;
 import jadx.api.usage.IUsageInfoData;
@@ -66,8 +64,17 @@ public class ClassNode extends NotificationAttrNode
 	private final ClassInfo clsInfo;
 	private PackageNode packageNode;
 	private AccessInfo accessFlags;
-	private ArgType superClass;
+
+	/**
+	 * This class' super class
+	 */
+	private @Nullable ArgType superClass;
+
+	/**
+	 * Interfaces this class implements
+	 */
 	private List<ArgType> interfaces;
+
 	private List<ArgType> generics = Collections.emptyList();
 	private String inputFileName;
 
@@ -118,7 +125,7 @@ public class ClassNode extends NotificationAttrNode
 	private void load(IClassData cls, boolean reloading) {
 		try {
 			addAttrs(cls.getAttributes());
-			this.accessFlags = new AccessInfo(getAccessFlags(cls), AFType.CLASS);
+			this.accessFlags = new AccessInfo(cls.getAccessFlags(), AFType.CLASS);
 			this.superClass = checkSuperType(cls);
 			this.interfaces = Utils.collectionMap(cls.getInterfacesTypes(), ArgType::object);
 			setInputFileName(cls.getInputFileName());
@@ -154,7 +161,7 @@ public class ClassNode extends NotificationAttrNode
 		}
 	}
 
-	private ArgType checkSuperType(IClassData cls) {
+	private @Nullable ArgType checkSuperType(IClassData cls) {
 		String superType = cls.getSuperType();
 		if (superType == null) {
 			if (clsInfo.getType().getObject().equals(Consts.CLASS_OBJECT)) {
@@ -202,17 +209,6 @@ public class ClassNode extends NotificationAttrNode
 		if (!cls.checkSourceFilenameAttr()) {
 			cls.remove(JadxAttrType.SOURCE_FILE);
 		}
-	}
-
-	private int getAccessFlags(IClassData cls) {
-		InnerClassesAttr innerClassesAttr = get(JadxAttrType.INNER_CLASSES);
-		if (innerClassesAttr != null) {
-			InnerClsInfo innerClsInfo = innerClassesAttr.getMap().get(cls.getType());
-			if (innerClsInfo != null) {
-				return innerClsInfo.getAccessFlags();
-			}
-		}
-		return cls.getAccessFlags();
 	}
 
 	public static ClassNode addSyntheticClass(RootNode root, String name, int accessFlags) {
@@ -493,11 +489,17 @@ public class ClassNode extends NotificationAttrNode
 		}
 	}
 
+	/*
+	 * Get the superclass of this class
+	 */
 	@Nullable
 	public ArgType getSuperClass() {
 		return superClass;
 	}
 
+	/*
+	 * Get the interfaces this class implements
+	 */
 	public List<ArgType> getInterfaces() {
 		return interfaces;
 	}
@@ -742,6 +744,14 @@ public class ClassNode extends NotificationAttrNode
 		for (ClassNode inlinedCls : inlinedClasses) {
 			if (resultClassesSet.add(inlinedCls)) {
 				inlinedCls.getInnerAndInlinedClassesRecursive(resultClassesSet);
+			}
+		}
+	}
+
+	public void getInnerClassesRecursive(Set<ClassNode> resultClassesSet) {
+		for (ClassNode innerCls : innerClasses) {
+			if (resultClassesSet.add(innerCls)) {
+				innerCls.getInnerAndInlinedClassesRecursive(resultClassesSet);
 			}
 		}
 	}
