@@ -6,7 +6,10 @@ import jadx.api.JavaClass;
 import jadx.api.JavaField;
 import jadx.api.JavaMethod;
 import jadx.gui.JadxWrapper;
+import jadx.gui.treemodel.JNode;
 import jadx.gui.ui.MainWindow;
+import jadx.gui.ui.codearea.AbstractCodeContentPanel;
+import jadx.gui.ui.panel.ContentPanel;
 import jadx.api.ResourceFile;
 import jadx.api.security.IJadxSecurity;
 import jadx.core.utils.android.AndroidManifestParser;
@@ -164,7 +167,7 @@ public class ClassRoutes {
      */
     public void handleSelectedText(Context ctx) {
         try {
-            Component selectedComponent = mainWindow.getTabbedPane().getSelectedComponent();
+            Component selectedComponent = selectedTabComponent();
             JTextArea textArea = findTextArea(selectedComponent);
             String selectedText = textArea != null ? textArea.getSelectedText() : null;
 
@@ -1082,15 +1085,26 @@ public class ClassRoutes {
      *         as String.
      */
     private String getSelectedTabTitle() {
+        ContentPanel panel = selectedContentPanel();
+        if (panel == null)
+            return null;
+        JNode node = panel.getNode();
+        return node == null ? null : node.makeString();
+    }
+
+    private ContentPanel selectedContentPanel() {
         if (mainWindow == null || mainWindow.getTabbedPane() == null)
             return null;
+        return mainWindow.getTabbedPane().getSelectedContentPanel();
+    }
 
-        int index = mainWindow.getTabbedPane().getSelectedIndex();
-        if (index != -1) {
-            return mainWindow.getTabbedPane().getTitleAt(index);
-        }
-
-        return null;
+    private Component selectedTabComponent() {
+        ContentPanel panel = selectedContentPanel();
+        if (panel == null)
+            return null;
+        if (panel instanceof AbstractCodeContentPanel)
+            return ((AbstractCodeContentPanel) panel).getChildrenComponent();
+        return panel;
     }
 
     /**
@@ -1113,7 +1127,7 @@ public class ClassRoutes {
         if (mainWindow == null)
             return null;
 
-        Component component = mainWindow.getTabbedPane().getSelectedComponent();
+        Component component = selectedTabComponent();
         JTextArea textArea = findTextArea(component);
 
         return textArea != null ? textArea.getText() : null;

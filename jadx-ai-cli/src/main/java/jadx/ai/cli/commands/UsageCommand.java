@@ -228,8 +228,8 @@ public class UsageCommand extends AbstractCommand {
 		}
 		result.callsSelf = mth.callsSelf();
 		result.unresolvedUsed = new ArrayList<>();
-		for (jadx.api.plugins.input.data.IMethodRef ref : mth.getUnresolvedUsed()) {
-			result.unresolvedUsed.add(ref.toString());
+		for (jadx.core.dex.info.MethodInfo ref : mth.getUnresolvedUsed()) {
+			result.unresolvedUsed.add(ref.getFullId());
 		}
 		return JsonOutput.ok(result);
 	}

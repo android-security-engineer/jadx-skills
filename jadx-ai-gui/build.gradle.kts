@@ -12,8 +12,13 @@ plugins {
 dependencies {
 	// Compile against the GUI + core source modules instead of the external jadx-all jar.
 	compileOnly(project(":jadx-gui"))
+	compileOnly(project(":jadx-gui-api"))
 	compileOnly(project(":jadx-core"))
 	compileOnly("com.fifesoft:rsyntaxtextarea:3.6.1")
+	// TabbedPane (jadx-gui) implements ModernDocking's DockingListener, so its types appear
+	// in our call sites' signatures; the implementation class itself stays GUI-provided.
+	compileOnly(libs.moderndocking.ui)
+	compileOnly(libs.moderndocking.single.app)
 
 	implementation("io.javalin:javalin:6.7.0")
 	implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")
