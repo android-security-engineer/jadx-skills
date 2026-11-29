@@ -14,6 +14,7 @@ import com.google.gson.GsonBuilder;
 import jadx.api.JadxArgs;
 import jadx.api.JadxDecompiler;
 import jadx.ai.cli.daemon.DaemonCache;
+import jadx.ai.cli.daemon.DaemonProtocol;
 import jadx.ai.cli.commands.ServerCommandDispatcher;
 
 /**
@@ -59,6 +60,13 @@ public class ServerCore {
 		// Resolve session for APK-specific commands
 		AnalysisSession session = sessionManager.resolveSession(args);
 		if (session == null) {
+			String missing = sessionManager.missingSessionId(args);
+			if (missing != null) {
+				// Answering from the default session here would silently return another APK's
+				// classes under the requested session's name.
+				return CommandResult.error("Unknown sessionId: '" + missing
+						+ "'. Call session-list to see open sessions.", System.currentTimeMillis() - start);
+			}
 			return CommandResult.error("No active session. Load an APK first with 'session-open' or start server with an input file.", System.currentTimeMillis() - start);
 		}
 
@@ -296,6 +304,10 @@ public class ServerCore {
 
 	private Map<String, Object> buildStatus() {
 		Map<String, Object> status = new HashMap<>();
+		// Identity first: a client must be able to tell the multi-APK server from the single-APK
+		// daemon, which speaks the same wire protocol.
+		status.put("service", DaemonProtocol.SERVICE_SERVER);
+		status.put("mode", "headless");
 		status.put("status", running.get() ? "running" : "stopped");
 		status.put("uptimeMs", System.currentTimeMillis() - startTime);
 		status.put("sessionCount", sessionManager.getSessionCount());

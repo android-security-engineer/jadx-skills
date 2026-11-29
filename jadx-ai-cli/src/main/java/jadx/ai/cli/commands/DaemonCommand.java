@@ -14,14 +14,72 @@ import jadx.api.JadxDecompiler;
 @Command(name = "daemon", description = "Manage the JADX AI daemon for index reuse")
 public class DaemonCommand extends AbstractCommand {
 
-	@Parameters(index = "0", description = "Action: start, stop, status", defaultValue = "status")
-	protected String action;
+	/**
+	 * The action is bound from the FIRST positional token ({@code daemon start app.apk}); the APK
+	 * path is inherited from {@link AbstractCommand#inputFile}, which picocli binds after it. This
+	 * is a manual positional bind rather than {@code @Parameters(index=0)} because the inherited
+	 * {@code inputFile} already claims index 0 — two index-0 parameters make picocli reject the
+	 * whole command line, which is exactly the bug that broke {@code daemon start}.
+	 */
+	protected String action = "status";
 
 	@Option(names = { "-p", "--port" }, description = "Daemon port", defaultValue = "17530")
 	protected int port;
 
 	@Option(names = { "--background" }, description = "Run daemon in background (fork a new process)")
 	protected boolean background;
+
+	/**
+	 * These are control commands: {@code daemon start <apk>} loads nothing itself (it forks a
+	 * process), and {@code stop}/{@code status} talk to an already-running one. Requiring a loaded
+	 * decompiler made the input path collide with the positional {@code action} argument, so
+	 * {@code daemon start} was parsed as "open the file named 'start'".
+	 */
+	private static boolean isAction(String token) {
+		return token != null && java.util.Set.of("start", "stop", "status").contains(token.toLowerCase(java.util.Locale.ROOT));
+	}
+
+	@Override
+	protected boolean requiresDecompiler() {
+		return false;
+	}
+
+	/** Bare tokens picocli could not attach ({@code action [input]} or {@code action input}). */
+	@picocli.CommandLine.Parameters(index = "1", arity = "0..2", hidden = true)
+	protected String[] restPositional;
+
+
+	@Override
+	public void run() {
+		// Resolve `action [input]` before the generic run(): the inherited inputFile owns
+		// positional index 0, so the action word arrives here as a bare token instead.
+		if (restPositional != null && restPositional.length > 0) {
+			action = restPositional[0];
+			if (restPositional.length > 1) {
+				inputFile = new File(restPositional[1]);
+			}
+		}
+		// picocli binds the first bare token to inputFile (it owns index 0), so
+		// `daemon start app.apk` arrives as inputFile="start", rest=["app.apk"]. Swap when the
+		// token that clearly names an action is sitting in the file slot.
+		if (inputFile != null && !inputFile.exists() && isAction(inputFile.getName())) {
+			String swapped = inputFile.getName();
+			inputFile = null;
+			if (restPositional != null && restPositional.length > 0) {
+				inputFile = new File(restPositional[0]);
+				if (restPositional.length > 1) {
+					// more tokens than expected: keep the first file, drop the rest
+					restPositional = null;
+				}
+			}
+			action = swapped;
+		}
+		if (restPositional != null && restPositional.length > 0 && inputFile == null) {
+			inputFile = new File(restPositional[0]);
+		}
+
+		super.run();
+	}
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {

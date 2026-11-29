@@ -55,6 +55,10 @@ class ServerCoreTest {
 		Map<String, Object> status = (Map<String, Object>) result.getData();
 		assertEquals("running", status.get("status"));
 		assertEquals(0, status.get("sessionCount"));
+		// Identity must be explicit: the daemon speaks the same protocol, and a client that
+		// cannot tell them apart reports the wrong service as healthy.
+		assertEquals("server", status.get("service"));
+		assertEquals("headless", status.get("mode"));
 	}
 
 	@Test

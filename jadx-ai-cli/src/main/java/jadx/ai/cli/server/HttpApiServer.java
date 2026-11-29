@@ -51,7 +51,10 @@ public class HttpApiServer {
 	}
 
 	public void start() throws IOException {
-		server = HttpServer.create(new InetSocketAddress(port), 0);
+		// Loopback unless explicitly overridden — the API runs arbitrary analysis commands
+		// against a loaded APK and has no authentication.
+		server = HttpServer.create(new InetSocketAddress(
+				java.net.InetAddress.getByName(jadx.ai.cli.daemon.DaemonProtocol.listenAddress()), port), 0);
 		server.setExecutor(Executors.newFixedThreadPool(MAX_THREADS));
 
 		server.createContext("/health", this::handleHealth);

@@ -2,6 +2,7 @@ package jadx.ai.cli.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -79,6 +80,27 @@ class SessionManagerExtendedTest {
 		AnalysisSession s = manager.openSession(DEX_A.toString(), argsFor(DEX_A));
 		// inputPath lookup finds no match, so the loop exits and it falls back to default.
 		assertEquals(s, manager.resolveSession(Map.of("inputPath", "/not/loaded.apk")));
+	}
+
+	/**
+	 * An explicit sessionId that names no open session must NOT resolve to the default session.
+	 * Doing so answers about a different APK while looking like a normal result — the caller
+	 * then queries the class list of the wrong file and never notices.
+	 */
+	@Test
+	void unknownExplicitSessionIdDoesNotFallBackToDefault() throws Exception {
+		manager.openSession(DEX_A.toString(), argsFor(DEX_A));
+		Map<String, Object> args = Map.of("sessionId", "does-not-exist");
+		assertNull(manager.resolveSession(args));
+		assertEquals("does-not-exist", manager.missingSessionId(args));
+	}
+
+	@Test
+	void knownExplicitSessionIdReportsNoMissingSession() throws Exception {
+		AnalysisSession s = manager.openSession(DEX_A.toString(), argsFor(DEX_A));
+		assertNull(manager.missingSessionId(Map.of("sessionId", s.getSessionId())));
+		assertNull(manager.missingSessionId(null));
+		assertNull(manager.missingSessionId(Map.of()));
 	}
 
 	@Test

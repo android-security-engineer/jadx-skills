@@ -20,11 +20,35 @@ import jadx.api.JadxDecompiler;
  * 1. Explicit sessionId in request
  * 2. APK path in request → lookup by inputPath
  * 3. Default session (first loaded)
+ *
+ * An explicit sessionId that matches no open session is an error, not a reason to fall back to
+ * the default: falling back answers the caller's question about the *wrong* APK, and it looks
+ * exactly like a correct answer. {@link #resolveSession(Map)} callers get {@code null} and
+ * report "unknown session"; path/default resolution still fall back as before, where the request
+ * did not name a session at all.
  */
 public class SessionManager {
 
 	private final ConcurrentHashMap<String, AnalysisSession> sessions = new ConcurrentHashMap<>();
 	private volatile String defaultSessionId;
+
+	/**
+	 * Marker set by {@link #resolveSession(Map)} when the request named a sessionId that is not
+	 * open, so {@link ServerCore} can return an actionable error instead of "no active session".
+	 */
+	public static final String UNKNOWN_SESSION_ID = "unknownSessionId";
+
+	/** @return the requested sessionId when it is explicit but not open, else {@code null}. */
+	public String missingSessionId(Map<String, Object> args) {
+		if (args == null || !args.containsKey("sessionId")) {
+			return null;
+		}
+		Object sid = args.get("sessionId");
+		if (sid instanceof String && !sessions.containsKey((String) sid)) {
+			return (String) sid;
+		}
+		return null;
+	}
 
 	/**
 	 * Open a new analysis session for an APK file.
@@ -72,12 +96,11 @@ public class SessionManager {
 	 * Looks for: sessionId → inputPath → default
 	 */
 	public AnalysisSession resolveSession(Map<String, Object> args) {
-		// 1. Explicit session ID
+		// 1. Explicit session ID — never fall back when it names no open session
 		if (args != null && args.containsKey("sessionId")) {
-			String sid = (String) args.get("sessionId");
-			AnalysisSession session = sessions.get(sid);
-			if (session != null) {
-				return session;
+			Object sid = args.get("sessionId");
+			if (sid instanceof String) {
+				return sessions.get(sid); // null when unknown: the caller must not use another APK
 			}
 		}
 

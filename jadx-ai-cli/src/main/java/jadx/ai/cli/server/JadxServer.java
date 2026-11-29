@@ -72,8 +72,9 @@ public class JadxServer {
 		}));
 
 		// Start TCP listener
-		serverSocket = new ServerSocket(port);
-		System.out.println("JADX Server started on port " + port
+		serverSocket = new ServerSocket(port, 50,
+				java.net.InetAddress.getByName(DaemonProtocol.listenAddress()));
+		System.out.println("JADX Server started on " + DaemonProtocol.listenAddress() + ":" + port
 				+ " (multi-APK mode, " + MAX_THREADS + " worker threads)");
 
 		while (running) {
@@ -176,16 +177,19 @@ public class JadxServer {
 
 	public void stop() {
 		running = false;
+		// Stop the core before releasing the listening socket. Closing the socket first lets the
+		// accept loop exit while core.stop() has not run yet, so an observer (or a shutdown
+		// waiter) can see "no longer listening" paired with "core still running".
+		core.stop();
 		if (httpApiServer != null) {
 			httpApiServer.stop();
 		}
 		try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
-		core.stop();
 		executor.shutdownNow();
 	}
 
 	public static void main(String[] args) throws Exception {
-		String portStr = System.getProperty("jadx.server.port", String.valueOf(DaemonProtocol.DEFAULT_PORT));
+		String portStr = System.getProperty("jadx.server.port", String.valueOf(DaemonProtocol.SERVER_PORT));
 		String inputPath = System.getProperty("jadx.server.input");
 		if (inputPath == null && args.length > 0) {
 			inputPath = args[0];

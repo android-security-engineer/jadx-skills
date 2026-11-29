@@ -50,8 +50,10 @@ public class DaemonServer {
 		running.set(true);
 		writePidFile();
 		Runtime.getRuntime().addShutdownHook(new Thread(this::stop));
-		serverSocket = new ServerSocket(port);
-		System.out.println("JADX AI Daemon started on port " + port
+		// Loopback unless explicitly overridden: see DaemonProtocol#listenAddress().
+		serverSocket = new ServerSocket(port, 50,
+				java.net.InetAddress.getByName(DaemonProtocol.listenAddress()));
+		System.out.println("JADX AI Daemon started on " + DaemonProtocol.listenAddress() + ":" + port
 				+ " with " + decompiler.getClasses().size() + " classes loaded");
 		while (running.get()) {
 			try {
@@ -174,6 +176,7 @@ public class DaemonServer {
 
 	private DaemonProtocol.StatusResponse buildStatus() {
 		DaemonProtocol.StatusResponse status = new DaemonProtocol.StatusResponse();
+		status.service = DaemonProtocol.SERVICE_DAEMON;
 		status.status = "running";
 		status.inputFile = jadxArgs.getInputFiles().isEmpty() ? ""
 				: jadxArgs.getInputFiles().get(0).getAbsolutePath();
