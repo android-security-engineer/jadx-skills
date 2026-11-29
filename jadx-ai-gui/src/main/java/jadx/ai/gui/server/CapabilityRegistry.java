@@ -38,50 +38,65 @@ public final class CapabilityRegistry {
 		return doc;
 	}
 
+	/**
+	 * Every HTTP endpoint a client may call, as {@code name → path}. The name is stable for
+	 * clients that switch on it; the path is what to request. Both are needed because a few
+	 * endpoints do not derive their path from the capability name (e.g. {@code get_manifest}
+	 * is served at {@code /manifest}), and a client that guesses from the name gets a 404.
+	 */
 	private static List<Map<String, Object>> buildCapabilities() {
 		List<Map<String, Object>> caps = new ArrayList<>();
 
-		add(caps, "gui_state", "gui_action", "Read selected tab, open tabs, editor mode, caret and selection.");
-		add(caps, "gui_action", "gui_action",
+		add(caps, "gui_state", "/gui/state", "gui_action",
+				"Read selected tab, open tabs, editor mode, caret and selection.");
+		add(caps, "gui_action", "/gui/action", "gui_action",
 				"Perform a semantic GUI action (see gui_actions): open/select/close classes, jump, search, expand the tree.");
-		add(caps, "health", "system", "Health check for the plugin HTTP server.");
+		add(caps, "health", "/health", "system", "Health check for the plugin HTTP server.");
 
-		add(caps, "current_class", "navigation", "Fully-qualified name of the currently selected class.");
-		add(caps, "all_classes", "navigation", "List every class in the loaded project.");
-		add(caps, "class_source", "navigation", "Full source of a given class.");
-		add(caps, "smali_of_class", "navigation", "Smali of a given class.");
-		add(caps, "methods_of_class", "navigation", "List methods of a class.");
-		add(caps, "fields_of_class", "navigation", "List fields of a class.");
-		add(caps, "selected_text", "navigation", "Currently selected text in the editor.");
-		add(caps, "main_application_classes_name", "navigation", "Main application class names from the manifest.");
-		add(caps, "main_application_classes_code", "navigation", "Main application class code from the manifest.");
-		add(caps, "main_activity", "navigation", "Main activity from the manifest.");
-		add(caps, "search_classes_by_keyword", "search", "Search class source for a keyword (paginated).");
-		add(caps, "search_method", "search", "Search for a method across classes.");
-		add(caps, "method_by_name", "navigation", "Fetch a method and its source by name.");
-		add(caps, "package_tree", "navigation", "Package/class tree of the project.");
+		add(caps, "current_class", "/current-class", "navigation",
+				"Fully-qualified name of the currently selected class.");
+		add(caps, "all_classes", "/all-classes", "navigation", "List every class in the loaded project.");
+		add(caps, "class_source", "/class-source", "navigation", "Full source of a given class.");
+		add(caps, "smali_of_class", "/smali-of-class", "navigation", "Smali of a given class.");
+		add(caps, "methods_of_class", "/methods-of-class", "navigation", "List methods of a class.");
+		add(caps, "fields_of_class", "/fields-of-class", "navigation", "List fields of a class.");
+		add(caps, "selected_text", "/selected-text", "navigation", "Currently selected text in the editor.");
+		add(caps, "main_application_classes_names", "/main-application-classes-names", "navigation",
+				"Main application class names from the manifest.");
+		add(caps, "main_application_classes_code", "/main-application-classes-code", "navigation",
+				"Main application class code from the manifest.");
+		add(caps, "main_activity", "/main-activity", "navigation", "Main activity from the manifest.");
+		add(caps, "search_classes_by_keyword", "/search-classes-by-keyword", "search",
+				"Search class source for a keyword (paginated).");
+		add(caps, "search_progress", "/search-progress", "search", "Progress of a running keyword search.");
+		add(caps, "search_method", "/search-method", "search", "Search for a method across classes.");
+		add(caps, "method_by_name", "/method-by-name", "navigation", "Fetch a method and its source by name.");
+		add(caps, "package_tree", "/package-tree", "navigation", "Package/class tree of the project.");
 
-		add(caps, "xrefs_to_class", "analysis", "References to a class (paginated).");
-		add(caps, "xrefs_to_method", "analysis", "References to a method, incl. overrides (paginated).");
-		add(caps, "xrefs_to_field", "analysis", "References to a field (paginated).");
+		add(caps, "xrefs_to_class", "/xrefs-to-class", "analysis", "References to a class (paginated).");
+		add(caps, "xrefs_to_method", "/xrefs-to-method", "analysis",
+				"References to a method, incl. overrides (paginated).");
+		add(caps, "xrefs_to_field", "/xrefs-to-field", "analysis", "References to a field (paginated).");
 
-		add(caps, "get_manifest", "resource", "AndroidManifest.xml content.");
-		add(caps, "get_strings", "resource", "strings.xml content.");
-		add(caps, "list_all_resource_files_names", "resource", "Names of every resource file.");
-		add(caps, "get_resource_file", "resource", "Content of one resource file.");
+		add(caps, "manifest", "/manifest", "resource", "AndroidManifest.xml content.");
+		add(caps, "strings", "/strings", "resource", "strings.xml content.");
+		add(caps, "list_all_resource_files_names", "/list-all-resource-files-names", "resource",
+				"Names of every resource file.");
+		add(caps, "get_resource_file", "/get-resource-file", "resource", "Content of one resource file.");
 
-		add(caps, "rename_class", "refactor", "Rename a class.");
-		add(caps, "rename_method", "refactor", "Rename a method.");
-		add(caps, "rename_field", "refactor", "Rename a field.");
-		add(caps, "rename_package", "refactor", "Rename a package.");
-		add(caps, "rename_variable", "refactor", "Rename a variable inside a method.");
+		add(caps, "rename_class", "/rename-class", "refactor", "Rename a class.");
+		add(caps, "rename_method", "/rename-method", "refactor", "Rename a method.");
+		add(caps, "rename_field", "/rename-field", "refactor", "Rename a field.");
+		add(caps, "rename_package", "/rename-package", "refactor", "Rename a package.");
+		add(caps, "rename_variable", "/rename-variable", "refactor", "Rename a variable inside a method.");
 
-		add(caps, "debug_stack_frames", "debug", "Current stack frames from the JADX debugger.");
-		add(caps, "debug_variables", "debug", "Current debugger variables.");
-		add(caps, "debug_threads", "debug", "Current debugger threads.");
+		add(caps, "debug_stack_frames", "/debug/stack-frames", "debug",
+				"Current stack frames from the JADX debugger.");
+		add(caps, "debug_variables", "/debug/variables", "debug", "Current debugger variables.");
+		add(caps, "debug_threads", "/debug/threads", "debug", "Current debugger threads.");
 
-		add(caps, "cache_stats", "system", "Source-cache statistics.");
-		add(caps, "cache_clear", "system", "Reset the source cache.");
+		add(caps, "cache_stats", "/cache-stats", "system", "Source-cache statistics.");
+		add(caps, "cache_clear", "/cache-clear", "system", "Reset the source cache.");
 
 		return caps;
 	}
@@ -131,13 +146,20 @@ public final class CapabilityRegistry {
 		actions.add(entry);
 	}
 
-	private static void add(List<Map<String, Object>> caps, String name, String kind, String description) {
+	private static void add(List<Map<String, Object>> caps, String name, String path, String kind,
+			String description) {
 		Map<String, Object> entry = new LinkedHashMap<>();
 		entry.put("name", name);
+		entry.put("path", path);
+		entry.put("method", isPostPath(path) ? "POST" : "GET");
 		entry.put("kind", kind);
 		entry.put("requires_gui", true);
 		entry.put("requires_session", false); // GUI instance owns a single loaded project
 		entry.put("description", description);
 		caps.add(entry);
+	}
+
+	private static boolean isPostPath(String path) {
+		return "/gui/action".equals(path) || "/cache-clear".equals(path);
 	}
 }

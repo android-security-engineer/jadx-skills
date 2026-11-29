@@ -641,6 +641,12 @@ public final class JadxDecompiler implements Closeable {
 			case OFFSET:
 				// offset annotation don't have java node object
 				return null;
+			case END:
+				// END marks the closing brace of a class/method body; it is a position marker,
+				// not a reference to a node, so there is no JavaNode to convert. Throwing here
+				// made every line-map --annotations request over a class containing an END
+				// annotation fail with "Unknown annotation type: END".
+				return null;
 			default:
 				throw new JadxRuntimeException("Unknown annotation type: " + ann.getAnnType() + ", class: " + ann.getClass());
 		}

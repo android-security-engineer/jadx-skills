@@ -65,12 +65,46 @@ class CapabilityRegistryTest {
 		assertTrue(names.containsAll(Set.of(
 				"gui_state", "gui_action", "health", "current_class", "class_source",
 				"smali_of_class", "methods_of_class", "fields_of_class", "search_classes_by_keyword", "xrefs_to_class",
-				"get_manifest", "rename_class", "debug_threads", "cache_stats")));
+				"manifest", "strings", "rename_class", "debug_threads", "cache_stats")));
 	}
+
+	/**
+	 * A capability whose {@code path} is not a route the plugin actually registers sends the
+	 * client to a 404. This is how {@code get_manifest}/{@code debug_stack_frames} shipped
+	 * broken: the name was advertised, the path was elsewhere ({@code /manifest},
+	 * {@code /debug/stack-frames}), and nothing checked the two against each other.
+	 */
+	@Test
+	void everyCapabilityPathIsARegisteredRoute() {
+		Map<String, Object> document = CapabilityRegistry.capabilitiesDocument();
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> capabilities = (List<Map<String, Object>>) document.get("capabilities");
+		for (Map<String, Object> capability : capabilities) {
+			String path = (String) capability.get("path");
+			assertNotNull(path, "capability " + capability.get("name") + " has no path");
+			assertTrue(GUI_ROUTES.contains(path.replaceFirst("^/", "")),
+					"capability " + capability.get("name") + " points at unregistered route " + path);
+		}
+	}
+
+	/** Routes wired in {@code PluginServer.registerRoutes()}; keep in sync with that method. */
+	private static final Set<String> GUI_ROUTES = Set.of(
+			"health", "capabilities", "gui/state", "gui/action",
+			"current-class", "all-classes", "selected-text", "class-source", "smali-of-class",
+			"methods-of-class", "fields-of-class", "main-application-classes-code",
+			"main-application-classes-names", "main-activity", "search-classes-by-keyword",
+			"search-progress", "package-tree", "cache-stats", "cache-clear",
+			"method-by-name", "search-method",
+			"xrefs-to-class", "xrefs-to-method", "xrefs-to-field",
+			"manifest", "strings", "list-all-resource-files-names", "get-resource-file",
+			"rename-class", "rename-method", "rename-field", "rename-package", "rename-variable",
+			"debug/stack-frames", "debug/variables", "debug/threads");
 
 	private static void assertCapabilityEntriesAreValid(List<Map<String, Object>> capabilities) {
 		for (Map<String, Object> capability : capabilities) {
 			assertNotNull(capability.get("name"));
+			assertNotNull(capability.get("path"));
+			assertNotNull(capability.get("method"));
 			assertNotNull(capability.get("kind"));
 			assertEquals(true, capability.get("requires_gui"));
 			assertEquals(false, capability.get("requires_session"));

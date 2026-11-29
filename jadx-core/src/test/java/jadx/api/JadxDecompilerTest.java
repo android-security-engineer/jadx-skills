@@ -10,6 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import jadx.api.metadata.annotations.NodeEnd;
 import jadx.core.dex.nodes.PackageNode;
 import jadx.core.dex.nodes.RootNode;
 import jadx.core.xmlgen.ResContainer;
@@ -133,6 +134,19 @@ public class JadxDecompilerTest {
 		assertThat(javaNode.getCodeNodeRef()).isSameAs(pkgNode);
 		assertThat(jadx.getJavaNodeByRef(pkgNode)).isSameAs(javaNode);
 		assertThat(jadx.convertPackageNode(pkgNode)).isSameAs(javaNode);
+	}
+
+	/**
+	 * END annotations mark the closing brace of a body and resolve to no node. They used to hit
+	 * the "unknown annotation type" default branch, which made any annotation walk over a class
+	 * containing one fail (jadx-ai's {@code line-map --annotations} reported LineMapFailed).
+	 */
+	@Test
+	public void testEndAnnotationResolvesToNullInsteadOfThrowing() {
+		JadxDecompiler jadx = new JadxDecompiler();
+
+		assertThat(jadx.getJavaNodeByCodeAnnotation(null, NodeEnd.VALUE)).isNull();
+		assertThat(jadx.getJavaNodeByCodeAnnotation(null, null)).isNull();
 	}
 
 	@Test
