@@ -1,5 +1,16 @@
 # JADX Server Mode Design — Unified Persistent Analysis Server
 
+> **实现状态（2026-11-29）：部分实现，且与本文设计有出入。** 已落地的是 `jadx-ai server
+> start/stop/status/session-open/session-list/session-close`、多 APK 会话、TCP 传输、以及
+> **HTTP 传输（端口 8666，端点 `/health` `/capabilities` `/commands` `/openapi.json`
+> `/execute`，信封式响应）**。
+>
+> **未按本文实现的部分**：本文写的 HTTP 端口 `17531` 与 REST 风格路径 `/api/info`、
+> `/api/classes/.../code` **都不存在**，实际请用 `8666` 上的 `/execute`；本文说的「统一服务器
+> 内置 MCP 传输」也**没有实现**，MCP 仍是独立的 `jadx-ai mcp <apk>` 进程（stdio）；
+> `ProjectManager` / `.jadx` 自动保存 / `--project` / `--tcp-port` / `--http-port` 参数均未实现。
+> 以 `docs/api/dual-mode-API.md` 为准，本文仅存档设计意图。
+
 ## Motivation
 
 当前 jadx-ai-cli 有两个独立的"服务器"实现，各自都有严重局限：

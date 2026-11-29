@@ -8,7 +8,10 @@ This document captures our three interrelated goals and the current state of pro
 
 ### Current CLI Command Coverage (jadx-ai-cli)
 
-The `jadx-ai` CLI currently has **20 subcommands** registered:
+The `jadx-ai` CLI currently registers **130 top-level subcommands** (`jadx-ai --help`); the
+table below is the original 20-command core, kept as the record of that phase. Everything after
+it — the ~100 security scanners, `analyze`, `smali`, `find-classes`, `string-xref`, `call-sites`,
+`apktool`, `adb`, `frida` — was absorbed in later batches:
 
 | Command | CLI Name | Jadx API Used | Status |
 |---------|----------|---------------|--------|
@@ -163,6 +166,10 @@ AI agents that need to write Java scripts/programs that depend on jadx JARs and 
 | `jadx.api.args.*` | Enum configs | DecompilationMode, CommentsLevel, IntegerFormat... |
 
 ### Documentation Plan
+
+> **实现状态（2026-11-29）：部分完成。** 已存在：`JadxDecompiler-API.md`、`JadxArgs-API.md`、
+> `Java-Script-API.md`（对应下面第 8 项）、`Quick-Start.md`、以及新增的 `dual-mode-API.md`
+> 与 `README.md`（AI 接入入口页）。下面第 2、3、5、6、7、10 项仍未写。
 
 Need to create:
 1. **`docs/api/JadxDecompiler-API.md`** — Main entry point, lifecycle, all public methods with signatures and examples
@@ -319,6 +326,11 @@ When reverse-engineering an APK across multiple CLI invocations, all analysis st
 - **MCP** (stdio JSON-RPC) — AI Agent 集成（Claude Desktop / Cursor）
 - **HTTP** (port 17531) — REST API（curl / 浏览器 / Python）
 
+> **实现现状（2026-11-29）**：TCP 与 HTTP 已落地，但 HTTP 端口是 **8666**、端点是
+> `/execute` 信封式接口，**不是**这里写的 17531 + `/api/*`；「统一服务器内置 MCP 传输」
+> 也未实现——MCP 仍是独立的 `jadx-ai mcp <apk>` stdio 进程。实际用法见
+> `docs/api/dual-mode-API.md`。
+
 ### Architecture: ServerCore as Single Source of Truth
 
 ```
@@ -355,6 +367,11 @@ When reverse-engineering an APK across multiple CLI invocations, all analysis st
 
 ### How This Enables Persistent Analysis
 
+> **实现状态（2026-11-29）：部分实现。** `jadx-ai server start/stop/status/session-*` 已存在，
+> 多会话与 HTTP 传输可用（`--http` 或 `-Djadx.server.http`）。但 **`.jadx` 项目自动保存、
+> `ProjectManager`、以及示例里的 `jadx-ai project summary` 都还没有实现**：重命名和注释只活在
+> 服务器进程内存里，进程一停就丢。下面这段是设计目标，不是当前行为。
+
 ```bash
 # Session 1: Start server, analyze, auto-save
 jadx-ai server start app.apk --background
@@ -366,3 +383,6 @@ jadx-ai server start app.apk --background
 jadx-ai project summary app.apk  # → shows all context from Session 1
 jadx-ai decompile -c com.app.LoginActivity app.apk  # → rename already applied
 ```
+
+当前可用的跨进程「记忆」只能靠自己维护的 notes 文件 + `export` 导出的源码，
+见 `.claude/skills/continuous-analysis/SKILL.md`。

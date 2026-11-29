@@ -1,205 +1,196 @@
 ---
 name: continuous-analysis
-description: Persistent reverse analysis workflow that preserves context across sessions for continuous APK analysis.
+description: Persistent reverse analysis workflow that preserves context across invocations for continuous APK analysis. Uses a long-lived server session so renames and comments survive between commands, plus an on-disk notes file the agent appends to.
 ---
 
 # Continuous APK Analysis Workflow
 
-Maintain analysis context across multiple sessions using jadx-ai project persistence. This workflow ensures that renames, comments, bookmarks, notes, and search history survive between CLI invocations.
+Keeping context across invocations is the whole point of this workflow: loading an APK costs
+5–15 s, and an analysis spread over dozens of queries should not repay that cost each time, nor
+forget what earlier rounds established.
 
-## Prerequisites
+## What actually persists (verified — do not assume more)
 
-- **Recommended**: Start a unified server for persistent state: `jadx-ai server start <apk>`
-- **Alternative**: Use daemon mode: `jadx-ai daemon start <apk>`
-- **Or**: Use local mode (project auto-saves on each command, but slower)
+| State | Survives a new CLI invocation? | Mechanism |
+|---|---|---|
+| Decompiled classes, indexes | **Yes**, while a server/daemon is running | Server/daemon holds the `JadxDecompiler` in memory |
+| `rename` aliases, `comment` edits | **Yes, in-process only** | Held in the live decompiler; lost when the process stops |
+| Search results | — | Read-through cache with TTL, per session (see `cache-stats`) |
+| Findings, hypotheses, next steps | **Yes, across process restarts** | A notes file **you** maintain (below) |
 
-> **New**: The unified `server` command (`jadx-ai server start`) combines daemon + MCP + HTTP REST API
-> with automatic project persistence. See `docs/design/server-mode-design.md` for details.
+There is **no** `jadx-ai project` command — do not call `project init/summary/notes/bookmark`.
+Branch, file and command names in this skill were verified against the built CLI; if a command
+here fails, stop and run `jadx-ai --help` rather than inventing a flag.
 
-## Session Start Pattern
+## Two ways to hold state
 
-Every new analysis session begins by loading context:
+### A. Long-lived server (preferred for multi-query work)
 
 ```bash
-# 1. Start daemon (optional but recommended for speed)
-jadx-ai daemon start <apk>
+# TCP transport only by default (17530). Start it in the background.
+jadx-ai server start <apk> --background
 
-# 2. Load full project context
-jadx-ai project summary <apk>
-# → Returns: bookmarks, notes, search history, analysis phase, last viewed class, recent commands
-
-# 3. If no project exists, initialize one
-jadx-ai project init <apk>
+# Confirm it is serving and what it loaded
+jadx-ai server status              # status, memory, sessions
+jadx-ai server session-list        # sessionId, inputPath, classCount
 ```
 
-**What the summary tells you:**
-- `analysisPhase` — where you left off (e.g., "entry-point-discovery", "crypto-analysis")
-- `lastViewedClass` — the last class you were analyzing
-- `bookmarks` — important classes/methods you've marked
-- `analysisNotes` — findings with severity and tags
-- `recentSearches` — what you were searching for
-- `recentCommands` — your command history
+Every subsequent command against the same APK is now forwarded to that running decompiler, so
+renames/comments persist between invocations **as long as the server runs**.
 
-## Phase 1: Entry Point Discovery
+To also expose the HTTP/JSON API (needed for `curl` and non-JVM clients), pass `--http`:
 
 ```bash
-# Find all entry points
+jadx-ai server start <apk> --background --http 8666
+```
+
+or start the server yourself when you need to control the properties directly:
+
+```bash
+java -cp 'jadx-ai-cli/build/install/jadx-ai/lib/*' \
+  -Djadx.server.port=17530 -Djadx.server.http=8666 \
+  -Djadx.server.input=/abs/path/app.apk \
+  jadx.ai.cli.server.JadxServer
+# → GET /capabilities, GET /commands, GET /openapi.json, POST /execute
+```
+
+`POST /execute` takes `{"command": "...", "args": {...}}` and answers with a single envelope
+(`ok`, `data`, `cached`, `duration_ms`). Multi-APK: `session-open` with `inputPath`, then pass
+`sessionId` in `args` to address a specific session.
+
+### B. Daemon (older, simpler, one APK)
+
+```bash
+jadx-ai daemon start <apk> --background
+jadx-ai daemon status
+```
+Shares the port-17530 auto-detection path with `server`, so use one or the other, not both.
+
+### C. Notes file — the state that outlives the process
+
+Nothing in the toolchain currently saves renames/comments to disk, so a restart loses them.
+Carry the durable part yourself in a plain file next to the APK (Markdown is enough):
+
+```bash
+# Append a finding
+cat >> analysis-notes.md <<'EOF'
+## [high] com.target.app.LoginActivity.validateCredentials()
+Hardcoded API key "AKIA..." passed to HMAC-SHA1. offset 0x2c.
+Hook: jadx-ai hook -t frida -c com.target.app.LoginActivity -m validateCredentials
+EOF
+
+# Record where you stopped
+cat >> analysis-notes.md <<'EOF'
+## PHASE: crypto-analysis (next: trace key origin into native lib)
+EOF
+```
+
+At the start of a new session, read that file first — it is the actual "resume context".
+
+## The loop
+
+```
+1. Resume  : read analysis-notes.md; start the server; confirm session-list matches the APK
+2. Triage  : jadx-ai info <apk>; jadx-ai navigate -t entry-points <apk>
+3. Hunt    : targeted scan/search commands (below)
+4. Confirm : decompile / usage / analyze on each candidate
+5. Record  : append findings + PHASE line to analysis-notes.md
+6. Stop    : servers keep repairs in memory; only the notes file survives a restart
+```
+
+## Phase 1 — Entry points
+
+```bash
 jadx-ai navigate -t entry-points <apk>
-
-# Find the main activity
 jadx-ai navigate -t main-activity <apk>
-
-# Find the application class
 jadx-ai navigate -t application <apk>
-
-# Bookmark key entry points
-jadx-ai project bookmark-add -c <main-activity> -l "Main Activity" <apk>
-jadx-ai project bookmark-add -c <application-class> -l "Application Class" <apk>
-
-# Set analysis phase
-jadx-ai project note-add -c <apk-root> --note "Starting entry point discovery" --severity info --tags "phase" <apk>
+jadx-ai manifest-audit <apk>          # exported components + permission gaps
 ```
 
-## Phase 2: Surface Area Analysis
+Record the exported surface in the notes before going deeper.
+
+## Phase 2 — Surface area
 
 ```bash
-# Get app overview
 jadx-ai info <apk>
-jadx-ai signature <apk>
-
-# List all packages to understand structure
-jadx-ai list -t package <apk>
-
-# Find Activities, Services, Receivers, Providers
-jadx-ai search -t class -q "Activity" <apk>
-jadx-ai search -t class -q "Service" <apk>
-jadx-ai search -t class -q "Receiver" <apk>
-
-# Bookmark interesting packages
-jadx-ai project bookmark-add -c "com.target.app.core" -l "Core business logic" <apk>
-
-# Note key findings
-jadx-ai project note-add -c "com.target.app" --note "12 Activities, 3 Services, no ContentProviders" --severity info --tags "surface" <apk>
+jadx-ai apk-signature <apk>           # signing cert, v1/v2/v3
+jadx-ai list -t packages <apk>
+jadx-ai class-inventory <apk>
+jadx-ai sdk-inventory <apk>           # third-party SDKs
+jadx-ai framework-detect <apk>        # Flutter / RN / Cordova / il2cpp presence
 ```
 
-## Phase 3: Security Audit
+## Phase 3 — Security scans
+
+Prefer the built-in scanners over freeform string grep; they already encode the FP/FN handling
+(see the `apk-security-audit` skill for the full list and severity model).
 
 ```bash
-# Search for common vulnerability patterns
-jadx-ai search -t string -q "http://" <apk>
-jadx-ai search -t string -q "api_key" <apk>
-jadx-ai search -t string -q "password" <apk>
-jadx-ai search -t method -q "encrypt" <apk>
-jadx-ai search -t method -q "decrypt" <apk>
-jadx-ai search -t class -q "Cipher" <apk>
-jadx-ai search -t class -q "WebView" <apk>
-jadx-ai search -t class -q "TrustManager" <apk>
-
-# For each finding, add a note with severity
-jadx-ai project note-add -c "com.target.app.NetworkHelper" \
-  --note "Custom TrustManager - SSL pinning bypass potential" \
-  --severity high --tags "ssl,network,bypass" <apk>
-
-jadx-ai project note-add -c "com.target.app.LoginActivity" \
-  --note "Hardcoded API key in validateCredentials()" \
-  --severity critical --tags "crypto,hardcoded-key" <apk>
-
-# Trace call chains for critical findings
-jadx-ai usage -c "com.target.app.CryptoHelper" -m "encrypt" --depth 3 <apk>
-
-# Generate hooks for dynamic verification
-jadx-ai hook -t frida -c "com.target.app.CryptoHelper" <apk>
+jadx-ai secrets-scan <apk>
+jadx-ai network-traffic-scan <apk>
+jadx-ai crypto-scan <apk>
+jadx-ai storage-scan <apk>
+jadx-ai webview-scan <apk>
+jadx-ai exported-provider-scan <apk>
+jadx-ai dynamic-loading-scan <apk>
+jadx-ai packer-detect <apk>
 ```
 
-## Phase 4: Deep Dive (Iterative)
+## Phase 4 — Deep dive — structural questions
 
 ```bash
-# Decompile targets identified in Phase 3
-jadx-ai decompile -c <target-class> <apk>
-
-# Trace data flow
-jadx-ai usage -c <target-class> -m <target-method> -t useIn --depth 2 <apk>
-jadx-ai usage -c <target-class> -m <target-method> -t used --depth 2 <apk>
-
-# Generate call graphs
-jadx-ai graph -t call -c <target-class> --depth 4 <apk>
-
-# Add analysis comments directly in code
-jadx-ai comment add -c <target-class> -m <target-method> \
-  --comment-text "This method leaks the encryption key to logs" \
-  --style JAVADOC <apk>
-
-# Rename obfuscated classes as you understand them
-jadx-ai rename -t class -c "com.target.a" -n "LoginActivity" <apk>
-jadx-ai rename -t method -c "com.target.LoginActivity" -m "a" -n "validateCredentials" <apk>
-
-# Bookmark the renamed class for future reference
-jadx-ai project bookmark-add -c "com.target.LoginActivity" -l "Authentication flow" <apk>
+jadx-ai decompile -c <class> <apk>
+jadx-ai class-detail -c <class> <apk>
+jadx-ai usage -c <class> [-m <method>] --depth 2 <apk>
+jadx-ai analyze <apk> --op call-graph -c <class> -m <method>
+jadx-ai analyze <apk> --op dataflow -c <class> -m <method> --direction backward --param-index 0
+jadx-ai analyze <apk> --op native-list
 ```
 
-## Phase 5: Export & Report
+The `analyze` ops answer "how is this wired?" with `origin`/`complete`/`unresolved` labels; the
+`static-analysis-engine` skill defines how to cite them honestly.
+
+## Persisting understanding as you go
 
 ```bash
-# Export renamed and commented code
+# Rename obfuscated names — in-process, forwarded to the running server
+jadx-ai rename -t class  -c com.target.a          -n LoginActivity <apk>
+jadx-ai rename -t method -c com.target.LoginActivity -m a -n validateCredentials <apk>
+
+# Annotate code (same lifetime as the renames — lost on restart)
+# The operation is a -t flag, not a subcommand: -t add|list|search|update|delete
+jadx-ai comment -t add -c <class> -m <method> \
+  --comment-text "leaks key to logcat" --style JAVADOC <apk>
+jadx-ai comment -t list -c <class> <apk>
+
+# Export to make the work durable on disk
 jadx-ai export -o ./analysis-output --save-all <apk>
-
-# View all findings
-jadx-ai project notes <apk>
-
-# View all bookmarks
-jadx-ai project bookmarks <apk>
-
-# Save project state
-jadx-ai project save <apk>
 ```
 
-## Session Resume Pattern
+Because renames vanish with the process, **export after any rename worth keeping** — the
+exported sources are the durable artifact, not the in-memory alias.
 
-When returning to an APK after a break:
+## Phase 5 — Report
 
 ```bash
-# 1. Get full context
-jadx-ai project summary <apk>
-
-# 2. Check what phase we were in
-# → "crypto-analysis" — we were analyzing crypto operations
-
-# 3. Check last viewed class
-# → "com.target.app.CryptoHelper" — pick up from here
-
-# 4. Check notes for outstanding items
-jadx-ai project notes --severity high <apk>
-
-# 5. Continue analysis from where we left off
-jadx-ai decompile -c "com.target.app.CryptoHelper" <apk>
+jadx-ai export -o ./analysis-output --save-all <apk>
+# Then write the report from analysis-notes.md plus the exported sources.
 ```
 
-## Multi-Session Analysis Log
-
-The project automatically tracks all commands and their results. To review:
+## Multi-APK comparison
 
 ```bash
-# View recent analysis activity
-jadx-ai project history --limit 50 <apk>
-
-# View only high-severity findings
-jadx-ai project notes --severity high <apk>
-
-# View only crypto-related findings
-jadx-ai project notes --tags crypto <apk>
+jadx-ai server start a.apk --background
+jadx-ai server session-open /abs/path/b.apk
+jadx-ai server session-list      # note the sessionId for each
+# pass args={"sessionId": "<id>"} on /execute to address one session at a time
 ```
 
-## AI Agent Integration Pattern
+## AI agent integration
 
-For AI agents (via MCP or CLI), the recommended session loop is:
-
-```
-1. Start: Load project summary → understand context
-2. Plan: Based on phase and findings, decide next analysis steps
-3. Execute: Run search/decompile/usage commands
-4. Record: Add notes and bookmarks for findings
-5. Iterate: Continue until analysis goals are met
-6. End: Save project, update analysis phase
-```
-
-The `project summary` command is the key enabler — it gives the agent everything it needs to make informed decisions about what to analyze next, without re-discovering what was already found.
+1. **Resume** — read `analysis-notes.md`; confirm the server's session list matches the target.
+2. **Plan** — pick the next step from the notes' `PHASE` line, not from memory.
+3. **Execute** — run scans/decompile/analyze against the live session.
+4. **Record** — append every conclusion with class + full method signature + bytecode offset.
+5. **Persist** — export sources if renames were applied; the notes file is the only cross-restart state.
+6. **End** — write the final report; leave the server running or stop it explicitly.

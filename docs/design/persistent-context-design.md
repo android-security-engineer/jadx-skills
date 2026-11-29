@@ -1,5 +1,10 @@
 # Persistent Context Design for Continuous APK Reverse Analysis
 
+> **实现状态（2026-11-29）：未实现。** 本文是设计提案。文中出现的 `jadx-ai project …` 子命令
+> （`init`/`summary`/`bookmarks`/`notes`/`save`）在 CLI 中**尚不存在**，`ProjectManager` 也未落地；
+> 当前唯一的持久化是 `server`/`daemon` 进程内的内存状态（重命名、注释在进程存活期间有效，
+> 进程结束即丢失）。可用的替代做法见 `.claude/skills/continuous-analysis/SKILL.md`。
+
 ## Problem Statement
 
 When continuously reverse-engineering an APK across multiple CLI invocations, all analysis state is lost between calls:

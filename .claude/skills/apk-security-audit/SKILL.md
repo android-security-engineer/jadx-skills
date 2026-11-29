@@ -19,8 +19,10 @@ storage, IPC, privacy, and anti-tamper posture — with hook snippets for dynami
 
 - APK file path (a real `.apk` with an `AndroidManifest.xml` for the manifest-based scanners)
 - `jadx-ai` CLI available in PATH
-- Daemon mode (`jadx-ai daemon start`) recommended — the decompiler loads once and every
-  scanner reuses the in-memory model instead of reloading per command.
+- Hold the decompiler in memory — `jadx-ai server start <apk> --background` (or
+  `jadx-ai daemon start <apk> --background`) — so every scanner reuses one loaded model
+  instead of paying the 5–15 s load per command. See the `jadx-modes` skill if you need the
+  HTTP/MCP forms or want to drive a live GUI instead.
 
 ## Workflow
 

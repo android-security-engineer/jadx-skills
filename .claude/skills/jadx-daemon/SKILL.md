@@ -44,6 +44,21 @@ When any CLI command runs (search, usage, list, etc.), AbstractCommand automatic
 2. If daemon is reachable, forwards the command via JSON-over-Socket
 3. If daemon is unavailable, falls back to normal local mode
 
+## Port Configuration — default only for autodetection
+
+Default port: 17530.
+
+```bash
+jadx-ai daemon start app.apk --background --port 17531
+```
+
+**A daemon on a non-default port is invisible to autodetection.** `DaemonClient.detectPort()`
+only reads `/tmp/jadx-ai-daemon-17530.pid`, so every ordinary command keeps loading the APK
+locally (verified: `info` still takes ~1.1 s with a daemon running on 17590, and a bare
+`daemon status` reports "not running"). Adding `--port 17590` to *every* command finds it,
+but that defeats the transparent behaviour — for more than one APK prefer `jadx-ai server`,
+whose sessions are addressed by `sessionId` (see `jadx-modes`).
+
 No manual configuration needed — daemon mode is transparent.
 
 ## Architecture
@@ -62,10 +77,12 @@ No manual configuration needed — daemon mode is transparent.
 
 ## Port Configuration
 
-Default port: 17530. Configure via `--port` flag:
+Default port: 17530. `--port` changes where it listens (see the autodetection caveat above).
 
 ```bash
 jadx-ai daemon start app.apk --background --port 17531
 ```
 
-Multiple daemons can run simultaneously on different ports for different APKs.
+Multiple daemons *can* be started on different ports, but only the instance registered at the
+default port's PID file is reached automatically — that caveat is described above under
+"Automatic Detection".

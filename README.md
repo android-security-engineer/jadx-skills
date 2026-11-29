@@ -235,6 +235,19 @@ options:
 ### Use jadx as a library
 You can use jadx in your Java projects, see the details on the [wiki page](https://github.com/skylot/jadx/wiki/Use-jadx-as-a-library)
 
+### AI / agent integration (GUI mode and headless mode)
+
+This fork adds two machine-facing surfaces on top of jadx:
+
+- **Headless mode** — `jadx-ai-cli` (`jadx-ai` CLI with 130 commands, `jadx-ai mcp` stdio MCP
+  with 126 tools, and an HTTP/JSON API on port `8666`). No display needed.
+- **GUI mode** — `jadx-ai-gui`, a JADX GUI plugin exposing a live-GUI HTTP API on port `8650`,
+  including 15 semantic UI actions (open class, switch java/smali, jump caret, select range,
+  search in the editor).
+
+Entry point: **`docs/api/README.md`**. Skill definitions for agents live in `.claude/skills/`
+(start with `jadx-modes/`, which explains which mode to use and the pitfalls of each).
+
 ### Build from source
 JDK 17 or higher must be installed:
 ```
