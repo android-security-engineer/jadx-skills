@@ -17,6 +17,7 @@ application {
 
 dependencies {
 	implementation(project(":jadx-core"))
+	implementation(project(":jadx-static-analysis"))
 
 	implementation("info.picocli:picocli:4.7.5")
 		implementation("com.android.tools.build:apksig:8.13.1")

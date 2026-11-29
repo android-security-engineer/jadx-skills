@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+	jadx-ai logger config.
+
+	Everything goes to STDERR, never STDOUT. This binary is used as an MCP server
+	(JSON-RPC over stdio) and by shell pipelines that parse its JSON output; a single
+	log line on stdout corrupts both. Diagnostic logging stays available via stderr.
+-->
+<configuration>
+	<appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+		<target>System.err</target>
+		<encoder>
+			<pattern>%-5level - %msg%n</pattern>
+		</encoder>
+	</appender>
+
+	<logger name="com.pinterest.ktlint" level="INFO"/>
+	<logger name="guru.nidi.graphviz" level="WARN"/>
+	<!-- jadx's own chatter is not useful for a structured-output tool. -->
+	<logger name="jadx.api.JadxArgsValidator" level="WARN"/>
+
+	<root level="WARN">
+		<appender-ref ref="STDERR"/>
+	</root>
+</configuration>
