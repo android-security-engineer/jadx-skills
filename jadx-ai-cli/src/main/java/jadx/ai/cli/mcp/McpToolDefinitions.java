@@ -699,6 +699,92 @@ public class McpToolDefinitions {
 				optArg("package", "string", "Only scan caller classes under this package prefix", null),
 				optArg("limit", "integer", "Maximum number of call sites", 200)));
 
+		tools.add(tool("jadx_analyze",
+				"Static analysis engine: call graph, call paths, reachable set, CFG, def-use, cross-method "
+					+ "dataflow slicing, JNI boundary (native methods + symbol binding + hand-off target), "
+					+ "obfuscation patterns, reflection targets, rename suggestions, and the evidence-backed "
+					+ "analysis session (create/add-evidence/add-hypothesis/evaluate/export). Every result is "
+					+ "structured JSON with `complete`/`truncatedBy` and an `origin` tag (structural | "
+					+ "static_analysis | heuristic | unknown) so proven facts stay distinct from guesses.",
+				arg("op", "string",
+						"Operation: call-graph, call-paths, reachable, cfg, def-use, dataflow, native-list, "
+							+ "native-analyze, obfuscation, reflection, renames, session-create, session-load, "
+							+ "session-evidence, session-hypothesis, session-evaluate, session-export", null),
+				optArg("class", "string", "Target class full name", null),
+				optArg("method", "string", "Target method name", null),
+				optArg("methodShortId", "string",
+						"Pin a method by jadx short id (e.g. sign(Ljava/lang/String;[B)Ljava/lang/String;) "
+							+ "to disambiguate overloads", null),
+				optArg("direction", "string", "Dataflow direction: forward | backward", "backward"),
+				optArg("paramIndex", "integer", "Parameter index for dataflow (default 0)", 0),
+				optArg("offset", "integer",
+						"Bytecode offset to trace for dataflow (alternative to paramIndex; -1 = unset)", -1),
+				optArg("depth", "integer", "Max traversal depth", 4),
+				optArg("maxNodes", "integer",
+						"Max visited analysis nodes (whole-project scans need a large value; the time budget is the primary limit)", 200000),
+				optArg("maxPaths", "integer", "Max emitted dataflow paths", 200),
+				optArg("timeoutMs", "integer", "Max analysis wall time (ms)", 20000),
+				optArg("limit", "integer", "Max entries per returned list", 100),
+				optArg("toClass", "string", "Destination class for call-paths", null),
+				optArg("toMethod", "string", "Destination method for call-paths", null),
+				optArg("sessionPath", "string", "Session JSON file path (session-* operations)", null),
+				optArg("sessionId", "string", "Session id (session-create)", null),
+				optArg("target", "string", "Analysis target description (session-create)", null),
+				optArg("statement", "string", "Hypothesis statement (session-hypothesis)", null),
+				optArg("hypothesisId", "string", "Hypothesis id (session-evidence / session-evaluate)", null),
+				optArg("evidenceType", "string", "Evidence type (session-evidence)", null),
+				optArg("observed", "string", "Observed result / evidence text (session-evidence)", null),
+				optArg("supports", "boolean",
+						"false marks the evidence as a refutation of the hypothesis", true),
+				optArg("evidenceId", "string", "Evidence id to attach (session-hypothesis)", null),
+				optArg("openQuestion", "string", "Record an unresolved question", null),
+				optArg("out", "string", "Output path for exported artefacts", null)));
+
+		tools.add(tool("jadx_taint_trace",
+				"Trace whether input to an entry method reaches a dangerous sink (SQL, process exec, file "
+					+ "write, WebView, logging, crypto, network). Follows the value across method calls, "
+					+ "including calls nested inside another call's arguments (`sink(db, pass(input))`), and "
+					+ "matches sinks on the resolved callee id so an obfuscated wrapper is still found. "
+					+ "Returns `taintReachedSinks`, `verdict`, `complete`/`truncatedBy` and the unresolved "
+					+ "framework callees it passed through. A truncated walk is never reported as 'safe'.",
+				arg("class", "string", "Entry class full name", null),
+				optArg("method", "string", "Entry method name", null),
+				optArg("methodShortId", "string", "Disambiguate overloads by jadx short id", null),
+				optArg("paramIndex", "integer", "Which parameter carries the input (0-based)", 0),
+				optArg("offset", "integer", "Trace a register at this bytecode offset instead of a parameter", -1),
+				optArg("depth", "integer", "Max inter-procedural hops", 6),
+				optArg("maxNodes", "integer", "Max visited nodes", 20000),
+				optArg("timeoutMs", "integer", "Wall-clock budget (ms)", 20000),
+				optArg("sinkSet", "string", "Sink rule set: android | crypto | network | all", "android"),
+				optArg("sinks", "string",
+						"Extra sink patterns, comma separated, matched against the call target id", null)));
+
+		tools.add(tool("jadx_apk_diff",
+				"Semantic diff between two APK versions. Compares the decompiled model rather than text: "
+					+ "classes added/removed, members added/removed, methods whose body changed, and changed "
+					+ "string/number constants (usually the interesting part of an update). Renames alone do "
+					+ "not register as body changes. NOTE: this needs TWO input files, so it is only callable "
+					+ "from the CLI (`jadx-ai apk-diff <old> <new>`), not through a session-scoped transport.",
+				arg("oldInput", "string", "Path to the old/previous APK", null),
+				arg("newInput", "string", "Path to the new/current APK", null),
+				optArg("classesOnly", "boolean", "Only compare class presence (fast)", false),
+				optArg("maxChangesPerClass", "integer", "Cap on reported changes per class", 200)));
+
+		tools.add(tool("jadx_reach_from",
+				"Reverse reachability: which entry points and control paths lead to this method. Climbs "
+					+ "POLYMORPHIC edges, so an implementation reached through an interface/callback is traced "
+					+ "back to the caller that wired it up (getUseIn alone answers 'nobody calls it' for every "
+					+ "callback). Each path end is classified: framework-lifecycle-or-callback, "
+					+ "static-initializer, framework, or root-or-dynamic-entry — the latter meaning dead code "
+					+ "or a reflection/JNI entry the static graph cannot see. Accepts raw (`x.App$1`) and "
+					+ "aliased (`x.App.1`) class spellings.",
+				arg("class", "string", "Target class full name", null),
+				optArg("method", "string", "Target method name", null),
+				optArg("methodShortId", "string", "Pin an overload by jadx short id", null),
+				optArg("depth", "integer", "Max reverse hops", 10),
+				optArg("maxPaths", "integer", "Max reported paths", 50),
+				optArg("timeoutMs", "integer", "Wall-clock budget (ms)", 30000)));
+
 		return tools;
 	}
 

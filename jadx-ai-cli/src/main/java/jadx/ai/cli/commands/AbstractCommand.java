@@ -198,7 +198,10 @@ public abstract class AbstractCommand implements Runnable {
 		if (inputFile != null && !isDaemonCommand()) {
 			DaemonClient daemonClient = new DaemonClient();
 			int daemonPort = daemonClient.detectPort();
-			if (daemonPort > 0) {
+			// A server that happens to sit on the daemon port still answers the same protocol;
+			// forwarding to it would report results from a session this command did not choose.
+			boolean daemonOwnsPort = daemonPort > 0 && isDaemonService(daemonClient, daemonPort);
+			if (daemonOwnsPort) {
 				try {
 					DaemonProtocol.Response resp = daemonClient.sendCommand(
 							getDaemonCommandName(), buildDaemonArgs(), daemonPort);
@@ -337,6 +340,30 @@ public abstract class AbstractCommand implements Runnable {
 	protected void applyArgs(Map<String, Object> args) {
 	}
 
+	/**
+	 * Bind a control command's action word (e.g. {@code start}/{@code status}) and shift a trailing
+	 * file argument into {@link #inputFile}.
+	 *
+	 * <p>{@code @Parameters(index=0)} cannot be used on the subclass because {@code inputFile} already
+	 * owns index 0; picocli rejects two index-0 parameters. Instead the first bare token is the
+	 * action and the rest is the input path, which is exactly the documented shape
+	 * ({@code jadx-ai daemon start app.apk}).
+	 *
+	 * @param rawArgs the command line remaining after picocli consumed the known options
+	 * @param defaultAction action to assume when no token is given
+	 * @return the resolved action word
+	 */
+	protected String bindActionAndInput(String[] rawArgs, String defaultAction) {
+		if (rawArgs == null || rawArgs.length == 0) {
+			return defaultAction;
+		}
+		String action = rawArgs[0];
+		if (rawArgs.length > 1 && inputFile == null) {
+			this.inputFile = new File(rawArgs[1]);
+		}
+		return action;
+	}
+
 	protected void outputResult(Object data, PrintStream out) {
 		if ("json".equals(format)) {
 			out.println(GSON.toJson(data));
@@ -347,6 +374,27 @@ public abstract class AbstractCommand implements Runnable {
 
 		protected boolean isDaemonCommand() {
 			return this instanceof DaemonCommand;
+		}
+
+		/**
+		 * True when the process answering on {@code port} is the single-APK daemon.
+		 *
+		 * <p>The daemon and the multi-APK server share one wire protocol, so reachability alone
+		 * does not identify them. Forwarding to a server here would silently answer from one of
+		 * its sessions, which may be a different APK than {@code inputFile}. A build predating
+		 * the {@code service} field reports nothing; treat that as the daemon to preserve the old
+		 * behaviour rather than skipping the fast path entirely.
+		 */
+		protected boolean isDaemonService(DaemonClient client, int port) {
+			try {
+				DaemonProtocol.Response resp = client.sendCommand("status", new HashMap<>(), port);
+				if (resp.success && resp.data instanceof Map) {
+					Object service = ((Map<?, ?>) resp.data).get("service");
+					return service == null || DaemonProtocol.SERVICE_DAEMON.equals(service);
+				}
+			} catch (Exception ignored) {
+			}
+			return false;
 		}
 
 		protected String getDaemonCommandName() {

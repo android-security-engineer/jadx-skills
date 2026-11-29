@@ -3,6 +3,10 @@ package jadx.ai.cli;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 
+import jadx.ai.cli.commands.AnalyzeCommand;
+import jadx.ai.cli.commands.ApkDiffCommand;
+import jadx.ai.cli.commands.TaintTraceCommand;
+import jadx.ai.cli.commands.ReachFromCommand;
 import jadx.ai.cli.commands.DaemonCommand;
 import jadx.ai.cli.commands.GraphCommand;
 import jadx.ai.cli.commands.HookCommand;
@@ -265,7 +269,11 @@ import jadx.ai.cli.commands.UsageCommand;
 					SimInfoScanCommand.class,
 					FridaCommand.class,
 					McpCommand.class,
-					ServerCommand.class
+					ServerCommand.class,
+					AnalyzeCommand.class,
+					ApkDiffCommand.class,
+					TaintTraceCommand.class,
+					ReachFromCommand.class
 		},
 		mixinStandardHelpOptions = true,
 		version = "1.0.0"

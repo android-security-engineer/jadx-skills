@@ -47,7 +47,7 @@ public final class CommandDispatch {
 			"firebase-scan", "xxe-scan", "intent-redirection-scan", "cert-pinning-scan", "debug-artifact-scan", "deeplink-scan", "backup-scan", "screen-capture-scan", "otp-interception-scan", "pending-intent-scan", "content-provider-scan", "local-auth-bypass-scan", "unsafe-export-scan", "insecure-keystore-scan", "token-storage-scan", "webview-url-scan", "insecure-api-scan", "network-traffic-scan", "ad-fraud-scan", "runtime-integrity-scan", "hardcoded-crypto-scan", "permission-request-scan", "data-residue-scan", "subprocess-scan", "cryptographic-misuse-scan", "log-info-leak-scan", "broadcast-scan", "fragment-injection-scan", "unsafe-encryption-scan", "screenshot-leak-scan", "trust-boundary-scan", "insecure-deeplink-handler-scan", "insecure-file-io-scan",
 			"sdk-inventory", "bypass-hook", "packer-detect", "capability-report", "native-lib-security", "jni-binding-audit", "api-endpoint-extract", "google-services-config", "dangerous-api-map", "manifest-security-audit", "il2cpp-metadata-scan", "flutter-analysis", "react-native-analysis", "dotnet-analysis", "cordova-analysis", "source-quality-report", "class-inventory", "entrypoint-scan", "dex-stat", "custom-permission-audit", "apk-signature", "dead-code-report", "method-complexity", "resource-inventory", "shared-uid-audit", "device-admin-scan", "vpn-service-scan", "nfc-scan", "sensor-scan", "alarm-wakelock-scan",
 			"bluetooth-scan", "account-scan", "location-scan", "sim-info-scan",
-			"smali", "find-classes", "string-xref", "call-sites",
+			"smali", "find-classes", "string-xref", "call-sites", "analyze", "apk-diff", "taint-trace", "reach-from",
 		"apktool", "adb", "frida");
 
 	public static boolean isKnown(String command) {
@@ -102,6 +102,19 @@ public final class CommandDispatch {
 				return comment(args, decompiler);
 			case "cfg":
 				return cfg(args, decompiler);
+			case "analyze":
+				return analyze(args, decompiler);
+			case "taint-trace":
+				return applyAndRun(new TaintTraceCommand(), args, decompiler);
+			case "reach-from":
+				return applyAndRun(new ReachFromCommand(), args, decompiler);
+			// apk-diff needs two inputs, which a session-scoped dispatcher cannot supply; it
+			// runs through its own CLI path instead. Advertised here only so capability
+			// discovery and MCP see it exist.
+			case "apk-diff":
+				throw new IllegalArgumentException(
+						"apk-diff requires two input files: run 'jadx-ai apk-diff <old> <new>' "
+								+ "from the CLI, not through a session transport");
 			case "signature": {
 				// --no-verify is read here (not via applyArgs) so it is reachable from
 				// daemon/MCP/server, not just CLI. buildDaemonArgs puts "skipVerify".
@@ -510,6 +523,14 @@ public final class CommandDispatch {
 		cmd.style = (String) args.getOrDefault("style", "LINE");
 		cmd.insnOffset = intArg(args, "insnOffset", -1);
 		return cmd.execute(decompiler);
+	}
+
+	private static Object analyze(Map<String, Object> args, JadxDecompiler decompiler) throws Exception {
+		AnalyzeCommand cmd = new AnalyzeCommand();
+		cmd.applyArgs(args);
+		// AbstractCommand#execute is protected; the dispatch lives in another package, so the
+		// adapter exposes one package-private entry point instead of widening the base class.
+		return AnalyzeCommand.runForDispatch(cmd, decompiler);
 	}
 
 	private static Object cfg(Map<String, Object> args, JadxDecompiler decompiler) throws Exception {

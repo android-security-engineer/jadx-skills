@@ -115,6 +115,19 @@ class CommandsTest {
 		assertTrue(output.contains("\"lineMap\""), "Should contain lineMap: " + output);
 	}
 
+	/**
+	 * {@code --annotations} walks every metadata annotation, including the END markers that close
+	 * a class or method body. Those markers have no JavaNode, and the resolver used to throw
+	 * "Unknown annotation type: END", which failed the whole request.
+	 */
+	@Test
+	void testLineMapAnnotationsSurvivesEndMarkers() {
+		String output = runCommand("line-map", "-c", "Hello", "--annotations", testDex.getAbsolutePath());
+		assertNotNull(output);
+		assertTrue(output.contains("\"success\": true"), "Annotations walk must succeed: " + output);
+		assertTrue(output.contains("\"annotations\""), "Should contain annotations: " + output);
+	}
+
 	@Test
 	void testUsageMethodWithOverrides() {
 		String output = runCommand("usage", "-c", "Hello", "-m", "main", testDex.getAbsolutePath());
