@@ -4,9 +4,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -20,6 +22,7 @@ import jadx.api.ICodeInfo;
 import jadx.api.ICodeWriter;
 import jadx.api.JadxArgs;
 import jadx.api.args.IntegerFormat;
+import jadx.api.metadata.ICodeAnnotation;
 import jadx.api.metadata.annotations.NodeEnd;
 import jadx.api.plugins.input.data.AccessFlags;
 import jadx.api.plugins.input.data.annotations.EncodedType;
@@ -32,12 +35,12 @@ import jadx.core.dex.attributes.AType;
 import jadx.core.dex.attributes.FieldInitInsnAttr;
 import jadx.core.dex.attributes.nodes.EnumClassAttr;
 import jadx.core.dex.attributes.nodes.EnumClassAttr.EnumField;
-import jadx.core.dex.attributes.nodes.LineAttrNode;
 import jadx.core.dex.attributes.nodes.MethodInlineAttr;
 import jadx.core.dex.attributes.nodes.NotificationAttrNode;
 import jadx.core.dex.attributes.nodes.SkipMethodArgsAttr;
 import jadx.core.dex.info.AccessInfo;
 import jadx.core.dex.info.ClassInfo;
+import jadx.core.dex.info.FieldInfo;
 import jadx.core.dex.instructions.args.ArgType;
 import jadx.core.dex.instructions.args.LiteralArg;
 import jadx.core.dex.instructions.args.PrimitiveType;
@@ -67,6 +70,8 @@ public class ClassGen {
 	private int clsDeclOffset;
 
 	private boolean bodyGenStarted;
+	// own member classes are not in scope in class header (JLS 6.3)
+	private boolean inClassHeader;
 
 	@Nullable
 	private NameGen outerNameGen;
@@ -122,17 +127,17 @@ public class ClassGen {
 	private void addImports(ICodeWriter clsCode) {
 		int importsCount = imports.size();
 		if (importsCount != 0) {
-			List<ClassInfo> sortedImports = new ArrayList<>(imports);
-			sortedImports.sort(Comparator.comparing(ClassInfo::getAliasFullName));
-			sortedImports.forEach(classInfo -> {
-				clsCode.startLine("import ");
-				ClassNode classNode = cls.root().resolveClass(classInfo);
-				if (classNode != null) {
-					clsCode.attachAnnotation(classNode);
-				}
-				clsCode.add(classInfo.getAliasFullName());
-				clsCode.add(';');
-			});
+			imports.stream()
+					.sorted(Comparator.comparing(ClassInfo::getAliasFullName))
+					.forEach(classInfo -> {
+						clsCode.startLine("import ");
+						ClassNode classNode = cls.root().resolveClass(classInfo);
+						if (classNode != null) {
+							clsCode.attachAnnotation(classNode);
+						}
+						clsCode.add(classInfo.getAliasFullName());
+						clsCode.add(';');
+					});
 			clsCode.newLine();
 			imports.clear();
 		}
@@ -177,6 +182,7 @@ public class ClassGen {
 		CodeGenUtils.addSourceFileInfo(clsCode, cls);
 		CodeGenUtils.addInputFileInfo(clsCode, cls);
 
+		inClassHeader = true;
 		annotationGen.addForClass(clsCode);
 		clsCode.startLineWithNum(cls.getSourceLine()).add(af.makeString(cls.checkCommentsLevel(CommentsLevel.INFO)));
 		if (af.isInterface()) {
@@ -221,6 +227,7 @@ public class ClassGen {
 				clsCode.add(' ');
 			}
 		}
+		inClassHeader = false;
 	}
 
 	public boolean addGenericTypeParameters(ICodeWriter code, List<ArgType> generics, boolean classDeclaration) {
@@ -288,10 +295,13 @@ public class ClassGen {
 	}
 
 	private void addInnerClsAndMethods(ICodeWriter clsCode) {
+		Map<NotificationAttrNode, String> sortingCache = new HashMap<>();
 		Stream.of(cls.getInnerClasses(), cls.getMethods())
 				.flatMap(Collection::stream)
 				.filter(node -> !skipNode(node))
-				.sorted(Comparator.comparingInt(LineAttrNode::getSourceLine))
+				.sorted(Comparator.comparingInt(NotificationAttrNode::getSourceLine)
+						.thenComparingInt(n -> n.getAnnType() == ICodeAnnotation.AnnType.CLASS ? 0 : 1) // inner classes first
+						.thenComparing(n -> sortingCache.computeIfAbsent(n, ClassGen::getShortAlias)))
 				.forEach(node -> {
 					if (node instanceof ClassNode) {
 						addInnerClass(clsCode, (ClassNode) node);
@@ -299,6 +309,28 @@ public class ClassGen {
 						addMethod(clsCode, (MethodNode) node);
 					}
 				});
+	}
+
+	public static String getShortAlias(NotificationAttrNode node) {
+		switch (node.getAnnType()) {
+			case CLASS:
+				return ((ClassNode) node).getClassInfo().getAliasShortName();
+			case METHOD: {
+				MethodNode mth = (MethodNode) node;
+				RootNode root = mth.root();
+				String args = mth.getMethodInfo().getArgumentsTypes().stream()
+						.map(type -> TypeGen.signature(ArgType.tryToResolveClassAlias(root, type)))
+						.collect(Collectors.joining());
+				return mth.getAlias() + '(' + args + ')'
+						+ TypeGen.signature(ArgType.tryToResolveClassAlias(root, mth.getMethodInfo().getReturnType()));
+			}
+			case FIELD: {
+				FieldInfo fldInfo = ((FieldNode) node).getFieldInfo();
+				return fldInfo.getAlias() + ':' + TypeGen.signature(ArgType.tryToResolveClassAlias(node.root(), fldInfo.getType()));
+			}
+			default:
+				throw new IllegalArgumentException("Unexpected type: " + node.getAnnType());
+		}
 	}
 
 	private boolean skipNode(NotificationAttrNode node) {
@@ -703,11 +735,11 @@ public class ClassGen {
 		if (extClsInfo.getPackage().equals("java.lang") && extClsInfo.getParentClass() == null) {
 			return shortName;
 		}
-		// don't add import if this class from same package
-		if (extClsInfo.getPackage().equals(useCls.getPackage()) && !extClsInfo.isInner()) {
-			return shortName;
-		}
 		if (extClsInfo.getAliasPkg().equals(useCls.getAliasPkg())) {
+			if (!extClsInfo.isInner()) {
+				// don't add import if this class from same package
+				return shortName;
+			}
 			fullName = extClsInfo.getAliasNameWithoutPackage();
 		}
 		for (ClassInfo importCls : getImports()) {
@@ -732,6 +764,9 @@ public class ClassGen {
 		boolean addImport = true;
 		while (parentCls != null) {
 			if (parentCls == useCls || isClassInnerFor(useCls, parentCls)) {
+				if (inClassHeader && parentCls == useCls) {
+					clsList.add(parentCls);
+				}
 				addImport = false;
 				break;
 			}
@@ -740,7 +775,16 @@ public class ClassGen {
 		}
 		Collections.reverse(clsList);
 		if (addImport) {
-			addImport(clsList.get(0));
+			ClassInfo top = clsList.get(0);
+			if (top != extClsInfo) {
+				String usedName = useClassInternal(useCls, top);
+				if (!usedName.equals(top.getAliasShortName())) {
+					// short top name can't be used, use full name as fallback
+					return extClsInfo.getAliasFullName();
+				}
+			} else {
+				addImport(top);
+			}
 		}
 		return Utils.listToString(clsList, ".", ClassInfo::getAliasShortName);
 	}

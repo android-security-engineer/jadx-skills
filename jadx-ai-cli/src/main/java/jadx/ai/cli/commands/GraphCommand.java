@@ -17,6 +17,7 @@ import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
 import jadx.api.JavaMethod;
 import jadx.api.JavaNode;
+import jadx.core.dex.nodes.MethodNode;
 
 @Command(name = "graph", description = "Generate call graph, inheritance graph, or usage graph")
 public class GraphCommand extends AbstractCommand {
@@ -27,14 +28,35 @@ public class GraphCommand extends AbstractCommand {
 	@Option(names = {"-c", "--class"}, description = "Target class name (full name)")
 	protected String className;
 
-	@Option(names = {"-m", "--method"}, description = "Target method name (within class)")
+	@Option(names = {"-m", "--method"}, description = "Target method name (within class; matches ALL overloads of that name)")
 	protected String methodName;
+
+	@Option(names = {"--method-short-id"}, description =
+			"Pin a single method by its short id (e.g. 'onCreate(Landroid/os/Bundle;)V') for the call graph. "
+					+ "Disambiguates overloaded methods that share a name. Takes precedence over --method.")
+	protected String methodShortId;
 
 	@Option(names = {"-d", "--depth"}, description = "Max traversal depth", defaultValue = "3")
 	protected int depth;
 
-	@Option(names = {"--format"}, description = "Output format: json, mermaid, dot", defaultValue = "json")
+	@Option(names = {"--graph-format"}, description = "Graph serialization: json, mermaid, dot", defaultValue = "json")
 	protected String outputFormat;
+
+	@Option(names = {"--max-nodes"}, description = "Cap on graph node count (0 = no limit); an inheritance graph with no --class walks every class, so this bounds it", defaultValue = "5000")
+	protected int maxNodes = 5000;
+
+	@Override
+	protected void applyArgs(Map<String, Object> args) {
+		this.graphType = (String) args.getOrDefault("type", "call");
+		this.className = (String) args.get("class");
+		this.methodName = (String) args.get("method");
+		this.methodShortId = (String) args.get("methodShortId");
+		this.depth = ((Number) args.getOrDefault("depth", 3)).intValue();
+		this.outputFormat = (String) args.getOrDefault("format", "json");
+		if (args.containsKey("max-nodes") && args.get("max-nodes") != null) {
+			this.maxNodes = ((Number) args.get("max-nodes")).intValue();
+		}
+	}
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
@@ -42,15 +64,25 @@ public class GraphCommand extends AbstractCommand {
 			return JsonOutput.error("MissingClass", "--class is required for " + graphType + " graph");
 		}
 
-		switch (graphType) {
-			case "call":
-				return buildCallGraph(decompiler);
-			case "inheritance":
-				return buildInheritanceGraph(decompiler);
-			case "usage":
-				return buildUsageGraph(decompiler);
-			default:
-				return JsonOutput.error("InvalidType", "Unknown graph type: " + graphType);
+		// jadx getUsed()/getUseIn()/getMethodNode() (used across the call/inheritance/usage
+		// traversals) can throw on edge-case classes — guard so the daemon/MCP/server caller
+		// gets a structured GraphBuildFailed errorType, not a crash. (MissingClass/InvalidType
+		// above stay outside the guard.)
+		try {
+			switch (graphType) {
+				case "call":
+					return buildCallGraph(decompiler);
+				case "inheritance":
+					return buildInheritanceGraph(decompiler);
+				case "usage":
+					return buildUsageGraph(decompiler);
+				default:
+					return JsonOutput.error("InvalidType", "Unknown graph type: " + graphType);
+			}
+		} catch (Exception e) {
+			String ctx = className != null ? className : "(inheritance all-classes)";
+			return JsonOutput.error("GraphBuildFailed",
+					"Failed to build " + graphType + " graph for " + ctx + ": " + e.getMessage());
 		}
 	}
 
@@ -60,20 +92,45 @@ public class GraphCommand extends AbstractCommand {
 			return JsonOutput.error("ClassNotFound", "Class not found: " + className);
 		}
 
+		// If a short id is given, pin the single matching method NOW (fail fast on miss) so the graph
+		// is rooted at exactly that overload, not every same-named method. Without this, --method
+		// matches by name and folds all overloads into one graph — their node ids would collide
+		// (clsName + "." + name is not unique across overloads) and the caller couldn't tell which
+		// overload's callees are which.
+		if (methodShortId != null && !methodShortId.isBlank()) {
+			String needle = methodShortId.trim();
+			boolean found = false;
+			for (JavaMethod m : cls.getMethods()) {
+				MethodNode mn = m.getMethodNode();
+				if (needle.equals(mn.getMethodInfo().getShortId())) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				return JsonOutput.error("MethodNotFound",
+						"No method with short id '" + needle + "' in class " + cls.getFullName()
+								+ ". Use `class-detail` to list method short ids first.");
+			}
+		}
+
 		GraphData graph = new GraphData();
 		graph.type = "call";
 		graph.root = cls.getFullName();
 
 		Set<String> visited = new HashSet<>();
-		collectCallGraph(cls, methodName, depth, 0, visited, graph);
+		collectCallGraph(cls, methodName, methodShortId, depth, 0, visited, graph);
 
 		return formatGraph(graph);
 	}
 
-	private void collectCallGraph(JavaClass cls, String targetMethod, int maxDepth, int currentDepth,
-			Set<String> visited, GraphData graph) {
+	private void collectCallGraph(JavaClass cls, String targetMethod, String targetShortId,
+			int maxDepth, int currentDepth, Set<String> visited, GraphData graph) {
 		String clsName = cls.getFullName();
-		if (currentDepth > maxDepth || !visited.add(clsName + "." + targetMethod)) {
+		// Visit key includes the short id when pinning a single overload, so two same-named overloads
+		// don't collapse onto each other's visit record.
+		String visitKey = clsName + "." + (targetShortId != null ? targetShortId : targetMethod);
+		if (currentDepth > maxDepth || !visited.add(visitKey)) {
 			return;
 		}
 
@@ -84,10 +141,18 @@ public class GraphCommand extends AbstractCommand {
 		graph.nodes.add(node);
 
 		for (JavaMethod m : cls.getMethods()) {
-			if (targetMethod != null && !m.getName().equals(targetMethod)) {
+			MethodNode mn = m.getMethodNode();
+			String sid = mn.getMethodInfo().getShortId();
+			if (targetShortId != null) {
+				// Pin a single overload by short id; skip every other method (incl. same-named overloads).
+				if (!sid.equals(targetShortId)) {
+					continue;
+				}
+			} else if (targetMethod != null && !m.getName().equals(targetMethod)) {
 				continue;
 			}
-			String methodId = clsName + "." + m.getName();
+			// Include the short id in the node id so same-named overloads don't collide in the graph.
+			String methodId = clsName + "." + sid;
 			GraphNode methodNode = new GraphNode();
 			methodNode.id = methodId;
 			methodNode.type = "method";
@@ -106,7 +171,9 @@ public class GraphCommand extends AbstractCommand {
 				if (used instanceof JavaMethod) {
 					JavaMethod usedMethod = (JavaMethod) used;
 					JavaClass parent = usedMethod.getDeclaringClass();
-					usedId = parent.getFullName() + "." + usedMethod.getName();
+					// Disambiguate overloaded callees by short id (same scheme as caller node ids).
+					String usedSid = usedMethod.getMethodNode().getMethodInfo().getShortId();
+					usedId = parent.getFullName() + "." + usedSid;
 					usedType = "method";
 				} else if (used instanceof JavaClass) {
 					usedId = ((JavaClass) used).getFullName();
@@ -123,7 +190,10 @@ public class GraphCommand extends AbstractCommand {
 
 				if (used instanceof JavaMethod && currentDepth < maxDepth) {
 					JavaMethod usedMethod = (JavaMethod) used;
-					collectCallGraph(usedMethod.getDeclaringClass(), usedMethod.getName(),
+					// Recurse following the callee by its OWN short id, so the next hop pins that specific
+					// overload in its declaring class (not every same-named method there either).
+					String calleeSid = usedMethod.getMethodNode().getMethodInfo().getShortId();
+					collectCallGraph(usedMethod.getDeclaringClass(), null, calleeSid,
 							maxDepth, currentDepth + 1, visited, graph);
 				}
 			}
@@ -135,6 +205,9 @@ public class GraphCommand extends AbstractCommand {
 		graph.type = "inheritance";
 
 		Set<String> visited = new HashSet<>();
+		// nodeCount caps the graph at --max-nodes so an inheritance graph with no --class (which
+		// walks every declaring class in the APK) can't emit tens of thousands of nodes/edges.
+		int[] nodeCount = new int[]{0};
 
 		if (className != null) {
 			JavaClass cls = decompiler.searchJavaClassByOrigFullName(className);
@@ -142,12 +215,16 @@ public class GraphCommand extends AbstractCommand {
 				return JsonOutput.error("ClassNotFound", "Class not found: " + className);
 			}
 			graph.root = cls.getFullName();
-			collectInheritanceGraph(cls, depth, 0, visited, graph);
+			collectInheritanceGraph(cls, depth, 0, visited, graph, nodeCount);
 		} else {
 			graph.root = "all";
 			for (JavaClass cls : decompiler.getClasses()) {
+				if (maxNodes > 0 && nodeCount[0] >= maxNodes) {
+					graph.truncated = true;
+					break;
+				}
 				if (cls.getDeclaringClass() == null) {
-					collectInheritanceGraph(cls, depth, 0, visited, graph);
+					collectInheritanceGraph(cls, depth, 0, visited, graph, nodeCount);
 				}
 			}
 		}
@@ -156,11 +233,16 @@ public class GraphCommand extends AbstractCommand {
 	}
 
 	private void collectInheritanceGraph(JavaClass cls, int maxDepth, int currentDepth,
-			Set<String> visited, GraphData graph) {
+			Set<String> visited, GraphData graph, int[] nodeCount) {
+		if (maxNodes > 0 && nodeCount[0] >= maxNodes) {
+			graph.truncated = true;
+			return;
+		}
 		String name = cls.getFullName();
 		if (!visited.add(name)) {
 			return;
 		}
+		nodeCount[0]++;
 
 		GraphNode node = new GraphNode();
 		node.id = name;
@@ -187,16 +269,23 @@ public class GraphCommand extends AbstractCommand {
 		}
 
 		if (currentDepth < maxDepth) {
+			// Dedup implements edges by (source,target): the same interface implemented by a class
+			// reached via multiple paths would otherwise emit one edge per path.
+			Set<String> implSeen = new HashSet<>();
 			for (JavaClass inner : cls.getInnerClasses()) {
-				collectInheritanceGraph(inner, maxDepth, currentDepth + 1, visited, graph);
+				collectInheritanceGraph(inner, maxDepth, currentDepth + 1, visited, graph, nodeCount);
 			}
 			for (JavaNode useIn : cls.getUseIn()) {
 				if (useIn instanceof JavaClass) {
-					GraphEdge edge = new GraphEdge();
-					edge.source = ((JavaClass) useIn).getFullName();
-					edge.target = name;
-					edge.type = "implements";
-					graph.edges.add(edge);
+					String src = ((JavaClass) useIn).getFullName();
+					String key = src + "\0implements\0" + name;
+					if (implSeen.add(key)) {
+						GraphEdge edge = new GraphEdge();
+						edge.source = src;
+						edge.target = name;
+						edge.type = "implements";
+						graph.edges.add(edge);
+					}
 				}
 			}
 		}
@@ -303,6 +392,7 @@ public class GraphCommand extends AbstractCommand {
 		}
 		args.put("depth", depth);
 		args.put("format", outputFormat);
+		args.put("max-nodes", maxNodes);
 		return args;
 	}
 
@@ -311,6 +401,7 @@ public class GraphCommand extends AbstractCommand {
 		String root;
 		List<GraphNode> nodes = new ArrayList<>();
 		List<GraphEdge> edges = new ArrayList<>();
+		boolean truncated;
 	}
 
 	static class GraphNode {

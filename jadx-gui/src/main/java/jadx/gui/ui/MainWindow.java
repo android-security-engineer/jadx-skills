@@ -32,13 +32,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import javax.swing.AbstractAction;
 import javax.swing.Action;
+import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.JCheckBox;
 import javax.swing.JCheckBoxMenuItem;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JMenu;
@@ -47,10 +50,12 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
+import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
 import javax.swing.JTree;
+import javax.swing.KeyStroke;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.ToolTipManager;
 import javax.swing.UIManager;
@@ -59,7 +64,6 @@ import javax.swing.event.TreeExpansionEvent;
 import javax.swing.event.TreeWillExpandListener;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeCellRenderer;
-import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreeNode;
 import javax.swing.tree.TreePath;
 import javax.swing.tree.TreeSelectionModel;
@@ -70,17 +74,22 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.FlatLaf;
 import com.formdev.flatlaf.extras.FlatInspector;
 import com.formdev.flatlaf.extras.FlatUIDefaultsInspector;
 import com.formdev.flatlaf.util.UIScale;
 
 import ch.qos.logback.classic.Level;
+import hu.akarnokd.rxjava3.swing.SwingSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 import jadx.api.JadxArgs;
 import jadx.api.JavaClass;
 import jadx.api.JavaNode;
 import jadx.api.ResourceFile;
+import jadx.api.gui.IMainWindow;
 import jadx.api.plugins.events.JadxEvents;
 import jadx.api.plugins.events.types.ReloadProject;
 import jadx.api.plugins.events.types.ReloadSettingsWindow;
@@ -111,7 +120,8 @@ import jadx.gui.jobs.TaskWithExtraOnFinish;
 import jadx.gui.logs.LogCollector;
 import jadx.gui.logs.LogOptions;
 import jadx.gui.logs.LogPanel;
-import jadx.gui.plugins.context.CommonGuiPluginsContext;
+import jadx.gui.plugins.GuiPluginsManager;
+import jadx.gui.plugins.apiscan.ApiScanNode;
 import jadx.gui.plugins.context.TreePopupMenuEntry;
 import jadx.gui.plugins.mappings.RenameMappingsGui;
 import jadx.gui.plugins.quark.QuarkDialog;
@@ -139,8 +149,10 @@ import jadx.gui.ui.dialog.ADBDialog;
 import jadx.gui.ui.dialog.AboutDialog;
 import jadx.gui.ui.dialog.CharsetDialog;
 import jadx.gui.ui.dialog.GotoAddressDialog;
-import jadx.gui.ui.dialog.LogViewerDialog;
 import jadx.gui.ui.dialog.SearchDialog;
+import jadx.gui.ui.dock.DockingManager;
+import jadx.gui.ui.dock.DockingManager.Panel;
+import jadx.gui.ui.dock.PluginDock;
 import jadx.gui.ui.export.ExportProjectDialog;
 import jadx.gui.ui.filedialog.FileDialogWrapper;
 import jadx.gui.ui.filedialog.FileOpenMode;
@@ -157,10 +169,10 @@ import jadx.gui.ui.popupmenu.RecentProjectsMenuListener;
 import jadx.gui.ui.startpage.StartPageNode;
 import jadx.gui.ui.tab.EditorSyncManager;
 import jadx.gui.ui.tab.NavigationController;
+import jadx.gui.ui.tab.PluginEventsTabStates;
 import jadx.gui.ui.tab.QuickTabsTree;
 import jadx.gui.ui.tab.TabbedPane;
 import jadx.gui.ui.tab.TabsController;
-import jadx.gui.ui.tab.dnd.TabDndController;
 import jadx.gui.ui.treenodes.SummaryNode;
 import jadx.gui.ui.treenodes.UndisplayedStringsNode;
 import jadx.gui.update.JadxUpdate;
@@ -172,22 +184,23 @@ import jadx.gui.utils.Icons;
 import jadx.gui.utils.LafManager;
 import jadx.gui.utils.Link;
 import jadx.gui.utils.NLS;
+import jadx.gui.utils.TextStandardActions;
 import jadx.gui.utils.UiUtils;
 import jadx.gui.utils.dbg.UIWatchDog;
 import jadx.gui.utils.fileswatcher.LiveReloadWorker;
+import jadx.gui.utils.rx.RxUtils;
 import jadx.gui.utils.shortcut.ShortcutsController;
 import jadx.gui.utils.ui.ActionHandler;
 import jadx.gui.utils.ui.FileOpenerHelper;
 import jadx.gui.utils.ui.NodeLabel;
 
-public class MainWindow extends JFrame {
+public class MainWindow extends JFrame implements IMainWindow {
 	private static final Logger LOG = LoggerFactory.getLogger(MainWindow.class);
 
 	private static final String DEFAULT_TITLE = "jadx-gui";
 
 	private static final double BORDER_RATIO = 0.15;
 	private static final double WINDOW_RATIO = 1 - BORDER_RATIO * 2;
-	public static final double SPLIT_PANE_RESIZE_WEIGHT = 0.15;
 
 	private final transient JadxWrapper wrapper;
 	private final transient JadxSettings settings;
@@ -208,13 +221,10 @@ public class MainWindow extends JFrame {
 	private transient JadxGuiAction saveProjectAction;
 
 	private transient JPanel mainPanel;
-	private transient JSplitPane treeSplitPane;
-	private transient JSplitPane rightSplitPane;
-	private transient JSplitPane bottomSplitPane;
-	private transient JSplitPane quickTabsAndCodeSplitPane;
+	private transient DockingManager docking;
 
 	private JTree tree;
-	private DefaultTreeModel treeModel;
+	private FilterableTreeModel treeModel;
 	private JRoot treeRoot;
 	private TabbedPane tabbedPane;
 	private HeapUsageBar heapUsageBar;
@@ -237,30 +247,39 @@ public class MainWindow extends JFrame {
 	private transient @Nullable LogPanel logPanel;
 	private transient @Nullable JDebuggerPanel debuggerPanel;
 	private transient @Nullable QuickTabsTree quickTabsTree;
+	private transient ActionHandler quickTabsAction;
 
 	private final List<ILoadListener> loadListeners = new ArrayList<>();
 	private final List<Consumer<JRoot>> treeUpdateListener = new ArrayList<>();
-	private boolean loaded;
+	private volatile boolean loaded;
 	private boolean settingsOpen = false;
 	private boolean showUndisplayedCharsDialog;
 
 	private final ShortcutsController shortcutsController;
 	private JadxMenuBar menuBar;
 	private JMenu pluginsMenu;
+	private JMenu viewMenu;
+	private final List<JComponent> pluginDockableMenuItems = new ArrayList<>();
 	public JMenu hexViewerMenu;
 
 	private final transient RenameMappingsGui renameMappings;
+	private final transient GuiPluginsManager guiPluginsManager;
+	private JTextField treeFilterField;
+	private Disposable treeFilterDisposable;
+	private Disposable treeScrollDisposable;
 
 	public MainWindow(JadxSettings settings) {
 		this.settings = settings;
 		this.project = new JadxProject(this);
 		this.wrapper = new JadxWrapper(this);
+		this.guiPluginsManager = new GuiPluginsManager(this);
 		this.cacheObject = new CacheObject(wrapper);
 		this.liveReloadWorker = new LiveReloadWorker(this);
 		this.renameMappings = new RenameMappingsGui(this);
 		this.cacheManager = new CacheManager(settings);
 		this.shortcutsController = new ShortcutsController(settings);
 		this.tabsController = new TabsController(this);
+		this.tabsController.addListener(new PluginEventsTabStates(events()));
 		this.navController = new NavigationController(this);
 		this.editorThemeManager = new EditorThemeManager(settings);
 
@@ -284,9 +303,15 @@ public class MainWindow extends JFrame {
 	public void init() {
 		pack();
 		setLocationAndPosition();
-		treeSplitPane.setDividerLocation(settings.getTreeWidth());
 		heapUsageBar.setVisible(settings.isShowHeapUsageBar());
 		setVisible(true);
+		if (settings.isDockQuickTabs()) {
+			initQuickTabs();
+			docking.restoreLayout(Panel.QUICK_TABS);
+		} else {
+			docking.restoreLayout();
+		}
+		UiUtils.bgRun(guiPluginsManager::load);
 		processCommandLineArgs();
 	}
 
@@ -512,15 +537,25 @@ public class MainWindow extends JFrame {
 		UiUtils.bgRun(() -> {
 			getBackgroundExecutor().waitForComplete();
 			synchronized (ReloadProject.EVENT) {
+				if (!loaded && project.getFilePaths().isEmpty()) {
+					guiPluginsManager.runScheduledGlobalChanges();
+					reopenComplete();
+					return;
+				}
 				saveAll();
 				closeAll();
+				guiPluginsManager.runScheduledGlobalChanges();
 				System.gc();
-				loadFiles(() -> {
-					menuBar.reloadShortcuts();
-					events().send(ReloadSettingsWindow.INSTANCE);
-					LOG.debug("reopen complete");
-				});
+				loadFiles(this::reopenComplete);
 			}
+		});
+	}
+
+	private void reopenComplete() {
+		UiUtils.uiRunAndWait(() -> {
+			menuBar.reloadShortcuts();
+			events().send(ReloadSettingsWindow.INSTANCE);
+			LOG.debug("reopen complete");
 		});
 	}
 
@@ -532,6 +567,7 @@ public class MainWindow extends JFrame {
 	}
 
 	private void loadFiles(Runnable onFinish) {
+		project.verifyFiles();
 		if (project.getFilePaths().isEmpty()) {
 			tabsController.selectTab(new StartPageNode());
 			onFinish.run();
@@ -571,6 +607,8 @@ public class MainWindow extends JFrame {
 		UiUtils.notUiThreadGuard();
 		cancelBackgroundJobs();
 		UiUtils.uiRunAndWait(() -> {
+			// before decompiler close, listeners may still need loaded data
+			notifyLoadListeners(false);
 			tabsController.forceCloseAllTabs();
 			tabbedPane.reset();
 			navController.reset();
@@ -582,7 +620,6 @@ public class MainWindow extends JFrame {
 		wrapper.close();
 		LogCollector.getInstance().reset();
 		resetCache();
-		notifyLoadListeners(false);
 	}
 
 	private void checkLoadedStatus() {
@@ -667,6 +704,7 @@ public class MainWindow extends JFrame {
 	private void addTreeCustomNodes() {
 		treeRoot.replaceCustomNode(ApkSignatureNode.getApkSignature(wrapper));
 		treeRoot.replaceCustomNode(new SummaryNode(this));
+		treeRoot.replaceCustomNode(ApiScanNode.build(this));
 	}
 
 	private boolean ensureProjectIsSaved() {
@@ -812,6 +850,7 @@ public class MainWindow extends JFrame {
 		treeRoot = new JRoot(this);
 		treeRoot.setFlatPackages(isFlattenPackage);
 		treeModel.setRoot(treeRoot);
+		treeFilterField.setText("");
 		addTreeCustomNodes();
 		treeRoot.update();
 		reloadTree();
@@ -910,8 +949,7 @@ public class MainWindow extends JFrame {
 			return;
 		}
 		JPopupMenu menu = node.onTreePopupMenu(this);
-		CommonGuiPluginsContext pluginsContext = getWrapper().getGuiPluginsContext();
-		for (TreePopupMenuEntry entry : pluginsContext.getTreePopupMenuEntries()) {
+		for (TreePopupMenuEntry entry : guiPluginsManager.getPluginsContext().getTreePopupMenuEntries()) {
 			JMenuItem menuItem = entry.buildEntry(node);
 			if (menuItem != null) {
 				if (menu == null) {
@@ -1010,7 +1048,7 @@ public class MainWindow extends JFrame {
 		return null;
 	}
 
-	public void toggleHexViewMenu() {
+	public void updateHexViewMenuEnabled() {
 		hexViewerMenu.setEnabled(getCurrentHexViewTab() != null);
 	}
 
@@ -1141,11 +1179,7 @@ public class MainWindow extends JFrame {
 			}
 		});
 
-		JCheckBoxMenuItem dockLog = new JCheckBoxMenuItem(NLS.str("menu.dock_log"));
-		dockLog.setState(settings.isDockLogViewer());
-		dockLog.addActionListener(event -> settings.saveDockLogViewer(!settings.isDockLogViewer()));
-
-		ActionHandler quickTabsAction = new ActionHandler(ev -> {
+		quickTabsAction = new ActionHandler(ev -> {
 			boolean visible = quickTabsTree == null;
 			setQuickTabsVisibility(visible);
 			settings.saveDockQuickTabs(visible);
@@ -1153,7 +1187,6 @@ public class MainWindow extends JFrame {
 		quickTabsAction.setNameAndDesc(NLS.str("menu.dock_quick_tabs"));
 		quickTabsAction.setIcon(Icons.QUICK_TABS);
 		quickTabsAction.setSelected(settings.isDockQuickTabs());
-		setQuickTabsVisibility(settings.isDockQuickTabs());
 
 		JadxGuiAction syncAction = new JadxGuiAction(ActionModel.SYNC, this.editorSyncManager::sync);
 		JadxGuiAction textSearchAction = new JadxGuiAction(ActionModel.TEXT_SEARCH, this::textSearch);
@@ -1221,8 +1254,12 @@ public class MainWindow extends JFrame {
 		view.add(syncAction);
 		view.add(alwaysSelectOpened);
 		view.addSeparator();
-		view.add(dockLog);
 		view.add(heapUsageBarMenuItem);
+		view.addSeparator();
+		JMenuItem resetLayout = new JMenuItem(NLS.str("menu.reset_layout"));
+		resetLayout.addActionListener(ev -> docking.resetLayout());
+		view.add(resetLayout);
+		viewMenu = view;
 
 		JMenu nav = new JadxMenu(NLS.str("menu.navigation"), shortcutsController);
 		nav.setMnemonic(KeyEvent.VK_N);
@@ -1269,8 +1306,7 @@ public class MainWindow extends JFrame {
 		}
 
 		if (JadxSystemInfo.IS_MAC) {
-			System.setProperty("apple.laf.useScreenMenuBar", "true");
-			Desktop.getDesktop().setAboutHandler(e -> aboutAction.actionPerformed(null));
+			registerMacDesktopHandlers(aboutAction, prefsAction);
 		} else {
 			help.add(aboutAction);
 		}
@@ -1361,17 +1397,42 @@ public class MainWindow extends JFrame {
 		});
 	}
 
+	private void registerMacDesktopHandlers(JadxGuiAction aboutAction, JadxGuiAction prefsAction) {
+		try {
+			if (!Desktop.isDesktopSupported()) {
+				return;
+			}
+			Desktop desktop = Desktop.getDesktop();
+			if (desktop.isSupported(Desktop.Action.APP_ABOUT)) {
+				desktop.setAboutHandler(e -> aboutAction.actionPerformed(null));
+			}
+			if (desktop.isSupported(Desktop.Action.APP_PREFERENCES)) {
+				desktop.setPreferencesHandler(e -> prefsAction.actionPerformed(null));
+			}
+			if (desktop.isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+				desktop.setQuitHandler((e, response) -> {
+					response.cancelQuit();
+					UiUtils.uiRun(this::closeWindow);
+				});
+			}
+		} catch (Throwable e) {
+			LOG.error("Failed to register macOS desktop handlers", e);
+		}
+	}
+
 	private void initUI() {
 		setMinimumSize(new Dimension(200, 150));
 		mainPanel = new JPanel(new BorderLayout());
-		treeSplitPane = new JSplitPane();
-		treeSplitPane.setResizeWeight(SPLIT_PANE_RESIZE_WEIGHT);
-		mainPanel.add(treeSplitPane);
+		docking = new DockingManager(this, events());
+		mainPanel.add(docking.createRootPanel(), BorderLayout.CENTER);
 
 		DefaultMutableTreeNode treeRootNode = new DefaultMutableTreeNode(NLS.str("msg.open_file"));
-		treeModel = new DefaultTreeModel(treeRootNode);
+
+		treeModel = new FilterableTreeModel(this, treeRootNode);
 		tree = new JTree(treeModel);
+		tree.setLargeModel(true);
 		ToolTipManager.sharedInstance().registerComponent(tree);
+
 		tree.getSelectionModel().setSelectionMode(TreeSelectionModel.SINGLE_TREE_SELECTION);
 		tree.setFocusable(false);
 		tree.addFocusListener(new FocusAdapter() {
@@ -1453,43 +1514,56 @@ public class MainWindow extends JFrame {
 		progressPane = new ProgressPanel(this, true);
 		issuesPanel = new IssuesPanel(this);
 
+		treeFilterField = new JTextField();
+		TextStandardActions.attach(treeFilterField);
+		treeFilterField.setToolTipText(NLS.str("tree.filter"));
+		treeFilterField.putClientProperty(FlatClientProperties.TEXT_FIELD_SHOW_CLEAR_BUTTON, true);
+		treeFilterField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, NLS.str("tree.filter"));
+		treeFilterField.registerKeyboardAction(ev -> treeFilterField.setText(""),
+				KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED);
+
+		treeFilterDisposable = RxUtils.textFieldChanges(treeFilterField)
+				.debounce(300, TimeUnit.MILLISECONDS)
+				.observeOn(Schedulers.newThread())
+				.subscribe(t -> treeModel.setFilter(treeFilterField.getText()));
+
+		JPanel filterPanel = new JPanel(new BorderLayout());
+		filterPanel.setBorder(BorderFactory.createEmptyBorder(5, 2, 2, 2));
+		filterPanel.add(treeFilterField, BorderLayout.CENTER);
+
 		JPanel leftPane = new JPanel(new BorderLayout());
 		JScrollPane treeScrollPane = new JScrollPane(tree);
 		treeScrollPane.setMinimumSize(new Dimension(100, 150));
+		treeScrollDisposable = RxUtils.scrollBarEvents(treeScrollPane.getVerticalScrollBar())
+				.observeOn(SwingSchedulers.edt())
+				.subscribe(v -> treeModel.expandVisibleFilteredNodes(tree));
 
 		JPanel bottomPane = new JPanel(new BorderLayout());
 		bottomPane.add(issuesPanel, BorderLayout.PAGE_START);
 		bottomPane.add(progressPane, BorderLayout.PAGE_END);
 
+		leftPane.add(filterPanel, BorderLayout.PAGE_START);
 		leftPane.add(treeScrollPane, BorderLayout.CENTER);
 		leftPane.add(bottomPane, BorderLayout.PAGE_END);
-		treeSplitPane.setLeftComponent(leftPane);
+		leftPane.setMinimumSize(new Dimension(100, 150));
 
-		tabbedPane = new TabbedPane(this, tabsController);
-		tabbedPane.setMinimumSize(new Dimension(150, 150));
-		new TabDndController(tabbedPane, settings);
-
-		quickTabsAndCodeSplitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT);
-		quickTabsAndCodeSplitPane.setResizeWeight(0.15);
-		quickTabsAndCodeSplitPane.setDividerSize(0);
-		quickTabsAndCodeSplitPane.setRightComponent(tabbedPane);
-
-		rightSplitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
-		rightSplitPane.setTopComponent(quickTabsAndCodeSplitPane);
-		rightSplitPane.setResizeWeight(SPLIT_PANE_RESIZE_WEIGHT);
-
-		treeSplitPane.setRightComponent(rightSplitPane);
+		docking.setContent(Panel.TREE, leftPane);
+		docking.setContent(Panel.EDITORS, emptyEditorsHint());
+		tabbedPane = new TabbedPane(this, tabsController, docking.get(Panel.EDITORS));
+		docking.setEditors(tabbedPane);
+		docking.onClose(Panel.LOG, p -> hideDockedLog());
+		docking.onClose(Panel.DEBUGGER, p -> destroyDebuggerPanel());
+		docking.onClose(Panel.QUICK_TABS, p -> {
+			setQuickTabsVisibility(false);
+			settings.saveDockQuickTabs(false);
+			quickTabsAction.setSelected(false);
+		});
 
 		new DropTarget(this, DnDConstants.ACTION_COPY, new MainDropTarget(this));
 
 		heapUsageBar = new HeapUsageBar();
 		mainPanel.add(heapUsageBar, BorderLayout.SOUTH);
 
-		bottomSplitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
-		bottomSplitPane.setTopComponent(treeSplitPane);
-		bottomSplitPane.setResizeWeight(SPLIT_PANE_RESIZE_WEIGHT);
-
-		mainPanel.add(bottomSplitPane, BorderLayout.CENTER);
 		setContentPane(mainPanel);
 		setTitle(DEFAULT_TITLE);
 
@@ -1591,20 +1665,27 @@ public class MainWindow extends JFrame {
 		}
 		UiUtils.bgRun(() -> {
 			try {
-				settings.setTreeWidth(treeSplitPane.getDividerLocation());
 				settings.saveWindowPos(this);
 				settings.setMainWindowExtendedState(getExtendedState());
 				if (debuggerPanel != null) {
 					saveSplittersInfo();
 				}
+				UiUtils.uiRunAndWait(docking::saveLayout);
 				// block UI thread to avoid settings data changes during sync
-				UiUtils.uiRunAndWait(settings::sync);
+				UiUtils.uiRunAndWait(settings::syncAll);
 
 				closeAll();
+				guiPluginsManager.runGlobalUnload();
 				UiUtils.uiRunAndWait(() -> {
-					heapUsageBar.reset();
-					editorThemeManager.unload();
-					dispose();
+					try {
+						heapUsageBar.reset();
+						editorThemeManager.unload();
+						treeFilterDisposable.dispose();
+						treeScrollDisposable.dispose();
+						docking.shutdown();
+					} finally {
+						dispose();
+					}
 				});
 			} catch (Exception e) {
 				LOG.error("Close window error", e);
@@ -1645,7 +1726,6 @@ public class MainWindow extends JFrame {
 	}
 
 	private void saveSplittersInfo() {
-		settings.setMainWindowVerticalSplitterLoc(bottomSplitPane.getDividerLocation());
 		if (debuggerPanel != null) {
 			settings.setDebuggerStackFrameSplitterLoc(debuggerPanel.getLeftSplitterLocation());
 			settings.setDebuggerVarTreeSplitterLoc(debuggerPanel.getRightSplitterLocation());
@@ -1659,6 +1739,7 @@ public class MainWindow extends JFrame {
 	}
 
 	public void notifyLoadListeners(boolean loaded) {
+		UiUtils.uiThreadGuard();
 		this.loaded = loaded;
 		loadListeners.removeIf(listener -> listener.update(loaded));
 	}
@@ -1687,6 +1768,10 @@ public class MainWindow extends JFrame {
 		return navController;
 	}
 
+	public GuiPluginsManager getGuiPluginsManager() {
+		return guiPluginsManager;
+	}
+
 	public JadxSettings getSettings() {
 		return settings;
 	}
@@ -1699,8 +1784,16 @@ public class MainWindow extends JFrame {
 		return backgroundExecutor;
 	}
 
+	public JTree getTree() {
+		return tree;
+	}
+
 	public JRoot getTreeRoot() {
 		return treeRoot;
+	}
+
+	public JTextField getTreeFilterField() {
+		return treeFilterField;
 	}
 
 	public JDebuggerPanel getDebuggerPanel() {
@@ -1719,8 +1812,8 @@ public class MainWindow extends JFrame {
 	public void destroyDebuggerPanel() {
 		saveSplittersInfo();
 		if (debuggerPanel != null) {
-			debuggerPanel.setVisible(false);
 			debuggerPanel = null;
+			docking.hide(Panel.DEBUGGER);
 		}
 	}
 
@@ -1733,37 +1826,21 @@ public class MainWindow extends JFrame {
 		if (debuggerPanel == null) {
 			debuggerPanel = new JDebuggerPanel(this);
 			debuggerPanel.loadSettings();
-			bottomSplitPane.setBottomComponent(debuggerPanel);
-			int loc = settings.getMainWindowVerticalSplitterLoc();
-			if (loc == 0) {
-				loc = 300;
-			}
-			bottomSplitPane.setDividerLocation(loc);
+			docking.setContent(Panel.DEBUGGER, debuggerPanel);
 		}
+		docking.show(Panel.DEBUGGER);
 	}
 
 	public void showLogViewer(LogOptions logOptions) {
 		UiUtils.uiRun(() -> {
-			if (settings.isDockLogViewer()) {
-				showDockedLog(logOptions);
+			if (logPanel == null) {
+				logPanel = new LogPanel(this, logOptions);
+				docking.setContent(Panel.LOG, logPanel);
 			} else {
-				LogViewerDialog.open(this, logOptions);
+				logPanel.applyLogOptions(logOptions);
 			}
+			docking.show(Panel.LOG);
 		});
-	}
-
-	private void showDockedLog(LogOptions logOptions) {
-		if (logPanel != null) {
-			logPanel.applyLogOptions(logOptions);
-			return;
-		}
-		Runnable undock = () -> {
-			hideDockedLog();
-			settings.saveDockLogViewer(false);
-			LogViewerDialog.open(this, logOptions);
-		};
-		logPanel = new LogPanel(this, logOptions, undock, this::hideDockedLog);
-		rightSplitPane.setBottomComponent(logPanel);
 	}
 
 	private void hideDockedLog() {
@@ -1772,21 +1849,30 @@ public class MainWindow extends JFrame {
 		}
 		logPanel.dispose();
 		logPanel = null;
-		rightSplitPane.setBottomComponent(null);
+		docking.hide(Panel.LOG);
+	}
+
+	private JComponent emptyEditorsHint() {
+		JLabel hint = new JLabel(NLS.str("dock.editors_empty"), SwingConstants.CENTER);
+		hint.setForeground(UIManager.getColor("Label.disabledForeground"));
+		return hint;
+	}
+
+	private void initQuickTabs() {
+		if (quickTabsTree == null) {
+			quickTabsTree = new QuickTabsTree(this);
+			JScrollPane quickTabsScrollPane = new JScrollPane(quickTabsTree);
+			quickTabsScrollPane.setMinimumSize(new Dimension(100, 150));
+			docking.setContent(Panel.QUICK_TABS, quickTabsScrollPane);
+		}
 	}
 
 	private void setQuickTabsVisibility(boolean visible) {
 		if (visible) {
-			if (quickTabsTree == null) {
-				quickTabsTree = new QuickTabsTree(this);
-			}
-
-			quickTabsAndCodeSplitPane.setLeftComponent(quickTabsTree);
-			quickTabsAndCodeSplitPane.setDividerSize(5);
+			initQuickTabs();
+			docking.show(Panel.QUICK_TABS);
 		} else {
-			quickTabsAndCodeSplitPane.setLeftComponent(null);
-			quickTabsAndCodeSplitPane.setDividerSize(0);
-
+			docking.hide(Panel.QUICK_TABS);
 			if (quickTabsTree != null) {
 				quickTabsTree.dispose();
 				quickTabsTree = null;
@@ -1798,17 +1884,53 @@ public class MainWindow extends JFrame {
 		return pluginsMenu;
 	}
 
+	public DockingManager getDocking() {
+		return docking;
+	}
+
+	public void setPluginDockablesMenu(List<PluginDock> docks) {
+		UiUtils.uiRun(() -> {
+			for (JComponent item : pluginDockableMenuItems) {
+				viewMenu.remove(item);
+			}
+			pluginDockableMenuItems.clear();
+			if (docks.isEmpty()) {
+				return;
+			}
+			JPopupMenu.Separator separator = new JPopupMenu.Separator();
+			viewMenu.add(separator);
+			pluginDockableMenuItems.add(separator);
+			for (PluginDock dock : docks) {
+				JCheckBoxMenuItem item = new JCheckBoxMenuItem(dock.getOptions().getTitle(), dock.getOptions().getIcon());
+				item.addActionListener(ev -> {
+					if (dock.isShown()) {
+						dock.hide();
+					} else {
+						dock.show();
+					}
+				});
+				viewMenu.add(item);
+				pluginDockableMenuItems.add(item);
+				docking.onPluginDockChange(dock, shown -> item.setSelected(shown));
+			}
+		});
+	}
+
 	public void resetPluginsMenu() {
-		pluginsMenu.removeAll();
-		pluginsMenu.add(new ActionHandler(() -> openSettings("PluginSettingsGroup.class"))
-				.withNameAndDesc(NLS.str("preferences.plugins.manage")));
+		UiUtils.uiRun(() -> {
+			pluginsMenu.removeAll();
+			pluginsMenu.add(new ActionHandler(() -> openSettings("PluginSettingsGroup.class"))
+					.withNameAndDesc(NLS.str("preferences.plugins.manage")));
+		});
 	}
 
 	public void addToPluginsMenu(Action item) {
-		if (pluginsMenu.getMenuComponentCount() == 1) {
-			pluginsMenu.addSeparator();
-		}
-		pluginsMenu.add(item);
+		UiUtils.uiRun(() -> {
+			if (pluginsMenu.getMenuComponentCount() == 1) {
+				pluginsMenu.addSeparator();
+			}
+			pluginsMenu.add(item);
+		});
 	}
 
 	private void createDesktopEntry() {

@@ -8,8 +8,8 @@ dependencies {
 
 	implementation(project(":jadx-commons:jadx-app-commons"))
 
-	implementation("com.google.code.gson:gson:2.13.2")
-	implementation("commons-io:commons-io:2.21.0")
+	implementation(libs.gson)
+	implementation(libs.commons.io)
 
-	testImplementation("com.squareup.okhttp3:mockwebserver3:5.3.2")
+	testImplementation(libs.mockwebserver)
 }
