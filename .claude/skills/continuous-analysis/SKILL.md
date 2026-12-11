@@ -27,7 +27,7 @@ here fails, stop and run `jadx-ai --help` rather than inventing a flag.
 ### A. Long-lived server (preferred for multi-query work)
 
 ```bash
-# TCP transport only by default (17530). Start it in the background.
+# TCP transport only by default (17540 for server). Start it in the background.
 jadx-ai server start <apk> --background
 
 # Confirm it is serving and what it loaded
@@ -48,7 +48,7 @@ or start the server yourself when you need to control the properties directly:
 
 ```bash
 java -cp 'jadx-ai-cli/build/install/jadx-ai/lib/*' \
-  -Djadx.server.port=17530 -Djadx.server.http=8666 \
+  -Djadx.server.port=17540 -Djadx.server.http=8666 \
   -Djadx.server.input=/abs/path/app.apk \
   jadx.ai.cli.server.JadxServer
 # → GET /capabilities, GET /commands, GET /openapi.json, POST /execute
@@ -64,7 +64,8 @@ java -cp 'jadx-ai-cli/build/install/jadx-ai/lib/*' \
 jadx-ai daemon start <apk> --background
 jadx-ai daemon status
 ```
-Shares the port-17530 auto-detection path with `server`, so use one or the other, not both.
+`server` listens on 17540 and the daemon on 17530 (separate services, separate ports), so use
+one or the other, not both.
 
 ### C. Notes file — the state that outlives the process
 

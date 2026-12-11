@@ -7,15 +7,27 @@ import java.util.List;
 
 import javax.swing.JFrame;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import jadx.cli.config.JadxConfigAdapter;
 import jadx.commons.app.JadxCommonFiles;
+import jadx.gui.utils.NLS;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class JadxSettingsVolatileTest {
+
+	/**
+	 * {@code JadxSettingsData} static initializers resolve NLS strings. Whichever test runs first in
+	 * the JVM must initialize the locale, otherwise this class fails with
+	 * "localizedMessagesMap is null" depending on test ordering.
+	 */
+	@BeforeAll
+	static void initLocale() {
+		NLS.setLocale(NLS.defaultLocale());
+	}
 
 	@Test
 	void testIndependentSyncAndReload(@TempDir Path tempDir) throws Exception {

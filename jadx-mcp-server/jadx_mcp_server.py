@@ -80,6 +80,7 @@ from src.server.tools.debug_tools import (
 from src.server.tools.xrefs_tools import (
     get_xrefs_to_class, get_xrefs_to_method, get_xrefs_to_field
 )
+from src.server.tools import automation_tools
 
 
 # CORRECT REGISTRATION PATTERN for FastMCP
@@ -440,6 +441,191 @@ async def get_xrefs_to_field(
     """Find all references to a field."""
     return await tools.xrefs_tools.get_xrefs_to_field(
         class_name, field_name, offset, count
+    )
+
+
+# ---------------------------------------------------------------------------
+# Full GUI automation: every menu / dock / editor / dialog action, so an MCP
+# client can drive JADX exactly like a person.
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def gui_project_info() -> dict:
+    """Project name, input files, saved state, live-reload flag and class count."""
+    return await automation_tools.project_info()
+
+
+@mcp.tool()
+async def gui_status() -> dict:
+    """Loaded flag, window title, debugger state and dock-panel visibility."""
+    return await automation_tools.gui_status()
+
+
+@mcp.tool()
+async def gui_recent_logs(count: int = 200, level: str = "") -> dict:
+    """Recent GUI log lines, optionally filtered by level (INFO/WARN/ERROR/DEBUG)."""
+    return await automation_tools.recent_logs(count, level)
+
+
+@mcp.tool()
+async def gui_settings() -> dict:
+    """Current UI settings: LaF/editor theme, zoom, fonts, line wrap, line numbers."""
+    return await automation_tools.ui_settings()
+
+
+@mcp.tool()
+async def gui_screenshot_base64() -> dict:
+    """Capture the main window as a base64 PNG."""
+    return await automation_tools.screenshot_base64()
+
+
+@mcp.tool()
+async def gui_project_action(action: str, path: str = "", gradle: bool = False) -> dict:
+    """Open/add/new/reload/save/save_as/export/close the project, or decompile_all."""
+    return await automation_tools.project_action(action, path, gradle)
+
+
+@mcp.tool()
+async def gui_change_setting(action: str, value=None, enabled: bool = True) -> dict:
+    """Change a UI setting (theme, zoom, font size, line wrap, preview tab, flatten packages)."""
+    return await automation_tools.change_ui_setting(action, value, enabled)
+
+
+@mcp.tool()
+async def gui_panel_action(action: str, panel: str = "") -> dict:
+    """Show/hide/toggle dock panels (tree/editors/quick_tabs/log/debugger) or reset layout."""
+    return await automation_tools.panel_action(action, panel)
+
+
+@mcp.tool()
+async def gui_open_search_dialog(action: str, text: str = "", package: str = "", kind: str = "") -> dict:
+    """Open the real Search dialog: text, class, comment, package, in_active_tab."""
+    return await automation_tools.open_search_dialog(action, text, package, kind)
+
+
+@mcp.tool()
+async def gui_code_comment(
+    action: str, class_name: str, comment: str = "", method_name: str = "",
+    method_signature: str = "", field_name: str = "", offset: int = -1, style: str = "",
+) -> dict:
+    """List/add/remove/clear code comments on a class, method, field or instruction."""
+    return await automation_tools.code_comment_action(
+        action, class_name, comment, method_name, method_signature, field_name, offset, style
+    )
+
+
+@mcp.tool()
+async def gui_open_graph(
+    graph_type: str, class_name: str, method_name: str = "", method_signature: str = "",
+) -> dict:
+    """Open a graph window: call, control_flow, inheritance, or class_method."""
+    return await automation_tools.open_graph(graph_type, class_name, method_name, method_signature)
+
+
+@mcp.tool()
+async def gui_open_usage_dialog(
+    class_name: str, method_name: str = "", field_name: str = "", variant: str = "",
+) -> dict:
+    """Open the Find Usage (or Usage Plus) dialog for a class/method/field node."""
+    return await automation_tools.open_usage_dialog(class_name, method_name, field_name, variant)
+
+
+@mcp.tool()
+async def gui_goto_declaration(class_name: str, method_name: str = "", field_name: str = "") -> dict:
+    """Jump to the declaration of a class/method/field, like Ctrl+click."""
+    return await automation_tools.goto_declaration(class_name, method_name, field_name)
+
+
+@mcp.tool()
+async def gui_code_action(
+    action: str, class_name: str, method_name: str = "", field_name: str = "", new_name: str = "",
+) -> dict:
+    """Copy reference/smali/frida/xposed snippet for a node, or rename it."""
+    return await automation_tools.code_action(action, class_name, method_name, field_name, new_name)
+
+
+@mcp.tool()
+async def gui_tab_action(action: str, class_name: str = "", consider_pins: bool = True) -> dict:
+    """pin/unpin/bookmark/unbookmark/move_first/close_all/unpin_all/unbookmark_all/list tabs."""
+    return await automation_tools.tab_action(action, class_name, consider_pins)
+
+
+@mcp.tool()
+async def gui_editor_action(action: str, comment: str = "") -> dict:
+    """Editor context: toggle_search_bar, show_search_bar, comment_at_caret, word_under_caret, get_current_position."""
+    return await automation_tools.editor_action(action, comment)
+
+
+@mcp.tool()
+async def gui_debugger_control(action: str) -> dict:
+    """Drive an attached debugger: run, step_over, step_into, step_out, pause, stop, exit."""
+    return await automation_tools.debugger_control(action)
+
+
+@mcp.tool()
+async def gui_hex_action(action: str, offset: int = -1) -> dict:
+    """Hex viewer: show_search, toggle_inspector, goto_offset, get_info."""
+    return await automation_tools.hex_action(action, offset)
+
+
+@mcp.tool()
+async def gui_export_class(class_name: str, path: str, format: str = "java") -> dict:
+    """Write one class to a file as java/smali/simple/fallback."""
+    return await automation_tools.export_class(class_name, path, format)
+
+
+@mcp.tool()
+async def gui_open_dialog(action: str) -> dict:
+    """Open a built-in dialog: open_settings, adb, quark, about."""
+    return await automation_tools.dialog_action(action)
+
+
+@mcp.tool()
+async def gui_mappings_action(action: str, path: str = "", format: str = "") -> dict:
+    """Import/export/close rename mappings from an explicit path."""
+    return await automation_tools.mappings_action(action, path, format)
+
+
+@mcp.tool()
+async def gui_navigation_action(action: str, text: str = "") -> dict:
+    """back, forward, set_tree_filter, sync."""
+    return await automation_tools.navigation_action(action, text)
+
+
+@mcp.tool()
+async def gui_breakpoint_action(action: str, class_name: str, line: int = -1) -> dict:
+    """set/remove/list breakpoints on a class line."""
+    return await automation_tools.breakpoint_action(action, class_name, line)
+
+
+@mcp.tool()
+async def gui_menu_action(action: str, enabled: bool = True) -> dict:
+    """Menu actions: main_activity, application, manifest, decompile_all, reset_cache,
+    toggle_deobfuscation, set_deobfuscation, cancel_jobs."""
+    return await automation_tools.menu_action(action, enabled)
+
+
+@mcp.tool()
+async def gui_list_actions() -> dict:
+    """List every menu action (ActionModel id, name, category, current shortcut)."""
+    return await automation_tools.list_actions()
+
+
+@mcp.tool()
+async def gui_run_action(action_id: str) -> dict:
+    """Fire a menu action by id (from gui_list_actions), exactly like clicking its menu entry."""
+    return await automation_tools.run_action(action_id)
+
+
+@mcp.tool()
+async def gui_search(
+    query: str, classes: bool = False, methods: bool = False, fields: bool = False,
+    code: bool = True, comments: bool = False, ignore_case: bool = False,
+    regex: bool = False, package: str = "", limit: int = 500,
+) -> dict:
+    """Run a global search headlessly (class/method/field/code/comment) and return JSON results."""
+    return await automation_tools.search_run(
+        query, classes, methods, fields, code, comments, ignore_case, regex, package, limit
     )
 
 

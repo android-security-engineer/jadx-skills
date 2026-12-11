@@ -149,6 +149,34 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+def run_gui_automation_smoke(gui_url: str) -> None:
+    """Run the plugin's own GUI-automation smoke test as a subprocess (best effort)."""
+    import os
+    import subprocess
+
+    from pathlib import Path
+    script = (
+        Path(__file__).resolve().parents[2] / "jadx-ai-gui" / "scripts" / "gui-automation-smoke.py"
+    )
+    if not script.exists():
+        print(f"\nGUI automation smoke: SKIP (script not found at {script})")
+        return
+    print(f"\nGUI automation smoke: {script}")
+    env = dict(os.environ)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--base", gui_url],
+            capture_output=True, text=True, timeout=300, env=env,
+        )
+    except Exception as e:
+        print(f"  SKIP (could not run: {e})")
+        return
+    for line in (proc.stdout or "").strip().splitlines():
+        print("  " + line)
+    if proc.returncode != 0:
+        print("  (smoke test reported failures; see above)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Cross-mode JADX API consistency check")
     ap.add_argument("--gui-url", default="http://127.0.0.1:8650")
@@ -156,6 +184,8 @@ def main() -> int:
     ap.add_argument("--headless-yes-exe", action="store_true",
                     help="Treat the headless API as reachable even though /health probe failed.")
     ap.add_argument("--max-classes", type=int, default=50, help="Cap on classes compared per mode pair.")
+    ap.add_argument("--skip-gui-automation", action="store_true",
+                    help="Skip the GUI-automation smoke test even when a GUI is reachable.")
     args = ap.parse_args()
 
     gui_ok = probe(args.gui_url)
@@ -167,6 +197,9 @@ def main() -> int:
     if not gui_ok and not headless_ok:
         print("\nNeither mode is reachable. Nothing to compare.")
         return 0
+
+    if gui_ok and not args.skip_gui_automation:
+        run_gui_automation_smoke(args.gui_url)
 
     if not (gui_ok and headless_ok):
         print("\nOnly one mode reachable -> per-class comparison skipped.")

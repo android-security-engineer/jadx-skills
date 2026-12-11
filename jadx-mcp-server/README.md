@@ -248,7 +248,9 @@ tree or relying on screen coordinates:
   `open_class`, `select_tab`, `close_tab`, `show_java`, `show_smali`,
   `set_editor_mode`, `toggle_split_view`, `select_tree_node`,
   `select_method`, `select_field`, `goto_location`,
-  `set_selection`, `search`, `expand_tree`, and `collapse_tree`.
+  `set_selection`, `search`, `expand_tree`, `collapse_tree`,
+  `hide_tab`, `preview_tab`, `open_in_background`, `scroll_to_offset`,
+  `select_method_under_caret`, and `reset_layout`.
 
 GUI state omits complete editor text by default to keep responses small. Pass
 `include_code=True` to `get_gui_state()` when the current editor text is needed;
@@ -264,6 +266,38 @@ curl -X POST http://127.0.0.1:8650/gui/action \
   -H 'Content-Type: application/json' \
   -d '{"action":"open_class","class_name":"com.example.MainActivity"}'
 ```
+
+### Full GUI automation (menus, docks, editor, dialogs)
+
+The bridge also wraps the rest of the GUI surface, so an agent can do everything a
+person does in the window. Each is a thin pass-through to a plugin endpoint:
+
+| tool | what it does |
+|---|---|
+| `gui_project_info()` / `gui_project_action(action, path, gradle)` | read/open/add/reload/save/export/close the project |
+| `gui_status()` / `gui_recent_logs(count, level)` | loaded flag, debugger state, panel visibility; recent log lines |
+| `gui_screenshot_base64()` | PNG of the main window (base64) |
+| `gui_settings()` / `gui_change_setting(action, value, enabled)` | read/change theme, zoom, fonts, line wrap, line numbers |
+| `gui_panel_action(action, panel)` | show/hide/toggle dock panels, reset layout |
+| `gui_open_search_dialog(action, text, package, kind)` | the real Search dialog |
+| `gui_code_comment(action, class_name, ...)` | list/add/remove/clear comments |
+| `gui_open_graph(graph_type, class_name, method_name)` | call / control-flow / inheritance / class-methods graph window |
+| `gui_open_usage_dialog(...)` / `gui_goto_declaration(...)` | Find Usage dialog; jump to declaration |
+| `gui_code_action(action, class_name, ...)` | copy reference / smali ref / Frida / Xposed, or rename |
+| `gui_tab_action(action, class_name)` | pin/bookmark/move-first/close-all/list tabs |
+| `gui_editor_action(action, comment)` | search bar, comment at caret, word under caret, position |
+| `gui_debugger_control(action)` | run/step/pause/stop/exit an attached debugger |
+| `gui_hex_action(action, offset)` | hex viewer search/inspector/goto-offset |
+| `gui_export_class(class_name, path, format)` | write one class to disk |
+| `gui_open_dialog(action)` | settings / ADB / Quark / About |
+| `gui_mappings_action(action, path, format)` | import/export/close rename mappings |
+| `gui_navigation_action(action, text)` | back/forward, tree filter, sync |
+| `gui_breakpoint_action(action, class_name, line)` | set/remove/list breakpoints |
+| `gui_menu_action(action, enabled)` | main activity/application/manifest, decompile all, reset cache, deobfuscation |
+
+Regression: `python3 jadx-ai-gui/scripts/gui-automation-smoke.py` (23/23 against a
+live GUI) exercises the endpoints behind these tools.
+
 ---
 
 #### Note: Tested on Claude Desktop. Support for other LLMs might be tested in future.

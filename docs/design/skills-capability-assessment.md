@@ -232,3 +232,124 @@ AI 照做必然报错。→ 整篇重写为实测可用的流程，并把「哪�
 2. 再让 GUI 插件复用 `ServerCommandDispatcher`（缺口 2）——消除两套 handler 的重复实现，
    顺带让 126 条命令在界面上可用。
 3. 统一两模式的类枚举口径（缺口 4），把一致性脚本接进 CI。
+
+---
+
+## 九、第四轮：双模式与 GUI 自动化可行性复核（2026-12-04）
+
+**方式**：实机运行，不是读代码。无头侧用 `:8666` 起 server、`jadx-ai mcp` 走 stdio；GUI 侧在
+`Xvfb :99`（`-extension GLX`，否则本机 NVIDIA 下 Xvfb 直接 abort）里跑 `jadx-gui` + dropins 插件，
+用 `xwd` 截图逐项比对界面。
+
+### A. 结论
+
+| 问 | 答 | 证据 |
+|---|---|---|
+| 无头模式 API 够用吗 | **够**。三传输全通，命令面完整 | 129 命令 + 9 system；MCP stdio **129** 工具；`/execute` 实调成功 |
+| GUI 模式 API 够用吗 | **够**（读取+导航+编辑器语义），但到不了"完整的界面自动化" | 35 能力项 + 15 动作逐项实调；截图确认树选中、Tab、选中文本 |
+| GUI 能自动化控制界面吗 | **能，但有边界**：只能控制编辑器/类树/Tab/分屏；不能加载 APK、不能开面板、不能截图 | 见下表 C 的"不可自动化"清单 |
+
+### B. 实机验证通过的项
+
+- 35 个能力项声明的 `path` 全部是已注册路由（`/capabilities` 与 `PluginServer` 注册表脚本比对，0 失配）。
+- 15 个 GUI 动作逐项返回 `ok:true` 且状态真实改变：
+  `open_class`/`select_tab`/`close_tab`/`select_tree_node`/`select_method`/`select_field`/
+  `show_java`/`show_smali`/`set_editor_mode`/`toggle_split_view`/`goto_location`/`set_selection`/`search`/
+  `expand_tree`/`collapse_tree`。
+- `set_editor_mode` 的 `side=left|right` 真的分别驱动分屏两侧（`left=smali/right=java` 与反向都可）。
+- `goto_location`（1 基行号）与 `search` 把光标/选区落到正确偏移（`onCreate` 选中 266→274）。
+- 重命名（`/rename-class`）在进程内真实改了 GUI Tab 与树节点名，`/gui/state` 立即反映。
+- Python MCP 桥 **48 工具**（`fastmcp` 4.2.6，清华镜像装入 venv），`open_class_in_gui`/`set_gui_code_mode`/
+  `get_gui_state` 对真 GUI 生效。
+- 跨模式一致性脚本：共有类 **0 differ**。
+- 两模式端点互斥：GUI 无 `/execute`、无 `/commands`；无头无 `/gui/state`、无 `/gui/action`。
+- 错误路径干净：未知类 400、缺参 400、未知动作 400（带支持清单）、越界行号 400。
+- 并发 30 次 `open_class` 全 200，无异常。
+
+### C. 复核中发现的新缺陷（本轮报告，未修复）
+
+| # | 缺陷 | 后果 | 根因 |
+|---|---|---|---|
+| 1 | **只读 `/debug/*` 打开界面** | 调 `GET /debug/threads` 即使返回 `{"error":"Debugger not attached"}`，也会弹出 Debugger 面板并把编辑器挤掉（截图为证） | `mainWindow.getDebuggerPanel()` → `initDebuggerPanel()` → `docking.show(Panel.DEBUGGER)`，读操作有 UI 副作用 |
+| 2 | **GUI 无法加载输入** | 自动化必须由人先手动开 APK；`/gui/action` 无 `open_project`、能力表无 `open/load/new` 项 | 未接入 `MainWindow.open(Path)`；插件只在已有工程时提供服务 |
+| 3 | **GUI 无法控制面板/分屏以外布局** | Debugger、Log、Hex、QuickTabs 只能被副作用打开，无法关闭或显式切换 | 无 `panel/dock` 语义动作 |
+| 4 | **无截图能力** | agent 无法"看"界面，只能靠 `/gui/state` 的文本状态 | 无 `screenshot` 端点 |
+| 5 | **GUI 无头命令不可见** | 129 条分析命令在 GUI HTTP 上不存在，扫描仍须转无头 | GUI 未复用 `ServerCommandDispatcher`（§六缺口 2 依旧） |
+| 6 | **`rename-variable` 参数名不透明** | `class_name/method_name/new_name` 报 `Missing required parameters`；能力表也不列参数 | 该端点未在 `CapabilityRegistry` 声明参数 |
+| 7 | **4 个端点返回裸 `text/plain`** | `methods-of-class`/`fields-of-class`/`smali-of-class`/`search-method` 不是 JSON；MCP 桥用 `{"response":...}` 兜底 | 上游 jadx-ai-mcp 遗留设计，与"GUI 端点返回裸 JSON"的文档口径不一致 |
+| 8 | **重命名只活在进程内存** | 重启 GUI 后 `MainActivity` 仍是原名（`PatchedActivity` 消失） | 无 `.jadx` 持久化（§六缺口 1），本轮再次确认 |
+
+### D. 文档过期（本轮核实）
+
+- `jadx-modes` SKILL 与 `dual-mode-API.md` 仍写「无头 server TCP 默认 17530」。当前分支是
+  **server 17540 / daemon 17530**（`DaemonProtocol.SERVER_PORT`，`server --port` 默认 17540）；
+  实测 `server start` 起在 17540。
+- 同文仍写「显式 `sessionId` 不存在时静默回落到默认会话」。实测已改成明确报错
+  `Unknown sessionId: 'bogus'`（§三.2 修复项）。
+
+### E. 若要"真·GUI 自动化"，按投入排序的下一步
+
+1. **给 `MainWindow.open(Path)` 加语义动作**（`open_input`/`add_input`）——解除"必须先手动开 APK"。
+2. **拆 `getDebuggerPanel()` 的副作用**：读路径改用 `debuggerPanel` 字段判空，不调用 `initDebuggerPanel()`。
+3. **补 `panel` 语义动作**（`show_panel`/`hide_panel`/`reset_layout`）与 `screenshot` 端点（`Robot`/`BufferedImage`）。
+4. **让 GUI 插件吃 `ServerCommandDispatcher`**（§六缺口 2），一次补齐 129 条命令。
+5. 修正 §D 的两处文档，并把本轮截图 + 脚本纳入 `api-consistency-check.py` 的回归集。
+
+---
+
+## 十、第五轮：完整 GUI 自动化落地（2026-12-05）
+
+**目标**：把界面上**所有**人能做、AI 做不到的操作补齐，让 AI 完全像人一样操作 JADX。
+
+### A. 结论
+
+| 问 | 上一轮（§九） | 本轮（2026-12-05） |
+|---|---|---|
+| GUI 能力项 | 35 | **62** |
+| 语义动作 | 15 | **21** |
+| MCP 桥工具 | 48 | **75**（含 27 个 `gui_*` 完整自动化工具） |
+| 能否加载 APK | 否 | **能**（`/project/action open`） |
+| 能否开/关面板 | 否 | **能**（`/panel/action`） |
+| 能否截图 | 否 | **能**（`/screenshot` → PNG） |
+| 能否改设置/主题/字号 | 否 | **能**（`/settings/action`） |
+| 能否加注释/开图/查用法/跳声明 | 部分 | **能**（`/comment/action`、`/graph`、`/usage-dialog`、`/goto-declaration`） |
+| 能否导入/导出映射、设断点、驱动调试器 | 否 | **能**（`/mappings/action`、`/breakpoint/action`、`/debugger/action`） |
+| 冒烟回归 | 手工逐项 | **脚本 `gui-automation-smoke.py` 26/26** |
+
+### B. 本轮修复的 §九 缺陷
+
+| # | 缺陷 | 状态 |
+|---|---|---|
+| 1 | 只读 `/debug/*` 打开 Debugger 面板 | **已修**：`getDebuggerPanel()` 改为纯读取字段，显示另走 `showDebuggerPanel()` |
+| 2 | GUI 无法加载输入 | **已修**：`POST /project/action` 支持 open/add/new/reload/save/save_as/export/close |
+| 3 | 无法控制面板/布局 | **已修**：`POST /panel/action`（show/hide/toggle/reset_layout），日志面板改为 EDT 内同步显隐 |
+| 4 | 无截图 | **已修**：`GET /screenshot`（`RootPane.paint` 渲染 PNG，无需屏幕捕获权限） |
+| 5 | GUI 无头命令不可见 | **仍遗留**（见 §十一）：129 条分析命令仍未复用 `ServerCommandDispatcher` |
+| 7 | 4 个端点返回裸 `text/plain` | **仍遗留**（兼容性考虑，未改） |
+| 8 | 重命名只活在内存 + 陈旧磁盘缓存 | **部分**：已确认旧代码缓存会在重启后回放旧名；清理 `~/.cache/jadx/projects/<proj>-<hash>/` 可解，`.jadx` 持久化仍未做 |
+
+### C. 本轮新增端点（均已实机验证）
+
+`/project`、`/project/action`、`/status`、`/screenshot`、`/logs`、`/settings`、`/settings/action`、
+`/panel/action`、`/search/dialog`、`/search/run`、`/comment/action`、`/graph`、`/usage-dialog`、`/goto-declaration`、
+`/code/action`、`/tab/action`、`/editor/action`、`/debugger/action`、`/hex/action`、`/export-class`、
+`/dialog/action`、`/mappings/action`、`/navigation/action`、`/breakpoint/action`、`/menu/action`、`/actions`、`/action/run`，
+以及 `/gui/action` 新增 6 个动作（`hide_tab`/`preview_tab`/`open_in_background`/`scroll_to_offset`/
+`select_method_under_caret`/`reset_layout`）。
+
+配套改动：
+- `jadx-gui` 新增公开入口：`openSettingsWindow`、`setTreeFilter`、`syncEditorWithTree`、
+  `saveProjectAsToPath`、`saveProjectAction`、`closeWindowAction`、`exportProjectTo`、`startRename`、
+  `setQuickTabsVisible`、`hideLogViewerSync`/`showLogViewerSync`、`toggleFlattenPackageAction`、
+  `toggleDeobfuscationAction` 等，以及 `DockingManager.controllablePanels()`。
+- Frida/Xposed 片段生成抽到 `jadx.gui.utils.CodeSnippetGenerator`，弹窗动作与 HTTP 自动化共用同一份逻辑，
+  不会分叉。
+- 修复 `word_under_caret` 在非单词处 `Map.of(null)` 触发的 NPE。
+
+### D. 仍未闭环（诚实记录）
+
+1. **GUI 未复用无头 129 命令**：GUI 仍是自研 handler 集合。AI 若要大批量扫描，仍应转无头模式。
+2. **`.jadx` 项目持久化未做**：重命名/注释进程内有效，重启丢失。
+3. **4 个端点仍返回纯文本**：`methods-of-class`/`fields-of-class`/`smali-of-class`/`search-method`。
+4. **文件选择类对话框**（Open/Save/Export as UI）仍需人点；自动化端点要求显式路径。
+5. **陈旧磁盘代码缓存**：重命名后重启可能回放旧名（缓存键不含 rename 数据），需手动清 `~/.cache/jadx/projects/<proj>-<hash>/`。

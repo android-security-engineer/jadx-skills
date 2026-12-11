@@ -114,6 +114,15 @@ public class DockingManager {
 		return Docking.isDocked(docks.get(panel));
 	}
 
+	/** Panels that can be shown/hidden through the UI, with their human titles. */
+	public static Panel[] controllablePanels() {
+		return new Panel[] { Panel.TREE, Panel.EDITORS, Panel.QUICK_TABS, Panel.LOG, Panel.DEBUGGER };
+	}
+
+	public String getPanelTitle(Panel panel) {
+		return panel.title;
+	}
+
 	public void show(Panel panel) {
 		DockPanel dock = docks.get(panel);
 		if (!Docking.isDocked(dock)) {

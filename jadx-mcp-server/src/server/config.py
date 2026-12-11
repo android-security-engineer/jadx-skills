@@ -152,6 +152,32 @@ async def get_from_jadx(
         return {"error": error_msg}
 
 
+async def get_bytes_from_jadx(
+    endpoint: str,
+    params: Dict[str, Any] = None,
+    timeout: float = JADX_DEFAULT_TIMEOUT,
+) -> Union[bytes, Dict[str, Any]]:
+    """GET an endpoint whose body is binary (e.g. a PNG screenshot).
+
+    Returns the raw bytes on success, or an ``{"error": ...}`` dict on failure.
+    """
+    params = params or {}
+    url = f"{JADX_HTTP_BASE}/{endpoint.lstrip('/')}"
+    try:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            resp = await client.get(url, params=params, timeout=timeout)
+            resp.raise_for_status()
+            return resp.content
+    except httpx.HTTPStatusError as e:
+        error_msg = f"HTTP error {e.response.status_code}: {e.response.text}"
+        logger.error(error_msg)
+        return {"error": error_msg}
+    except Exception as e:
+        error_msg = f"Unexpected error fetching binary from JADX plugin: {type(e).__name__}: {str(e)}"
+        logger.error(error_msg)
+        return {"error": error_msg}
+
+
 async def post_to_jadx(endpoint: str, params: Dict[str, Any] = None) -> Union[str, Dict[str, Any]]:
     """
     Generic async helper to POST to the JADX plugin (for mutating operations like cache-clear).

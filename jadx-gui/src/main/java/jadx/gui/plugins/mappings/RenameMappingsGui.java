@@ -14,6 +14,7 @@ import javax.swing.JFileChooser;
 import javax.swing.JMenu;
 import javax.swing.JOptionPane;
 
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -176,6 +177,65 @@ public class RenameMappingsGui {
 	public void closeMappingsAndRemoveFromProject() {
 		mainWindow.getProject().setMappingsPath(null);
 		mainWindow.reopen();
+	}
+
+	/**
+	 * Load rename mappings from an explicit path (no file dialog), then reload the project.
+	 * Mirrors File &gt; Open mappings.
+	 *
+	 * @param format one of {@link MappingFormat} names (e.g. {@code PROGUARD_FILE}), or
+	 *               {@code null} to auto-detect from the file
+	 */
+	public void openMappingsFromPath(@Nullable Path path, @Nullable String format, boolean inverted) {
+		if (path == null) {
+			throw new IllegalArgumentException("path is required");
+		}
+		MappingFormat mappingFormat = resolveFormat(path, format);
+		LOG.info("Loading mappings from: {}", path.toAbsolutePath());
+		JadxProject project = mainWindow.getProject();
+		project.setMappingsPath(path);
+		project.updatePluginOptions(options -> {
+			options.put(RenameMappingsOptions.FORMAT_OPT, mappingFormat.name());
+			options.put(RenameMappingsOptions.INVERT_OPT, inverted ? "yes" : "no");
+		});
+		mainWindow.reopen();
+	}
+
+	/**
+	 * Export current user renames as mappings to an explicit path (no file dialog).
+	 * Mirrors File &gt; Save mappings as.
+	 */
+	public void exportMappingsToPath(Path path, @Nullable String format) {
+		if (path == null) {
+			throw new IllegalArgumentException("path is required");
+		}
+		MappingFormat mappingFormat = resolveFormat(path, format);
+		LOG.info("Saving mappings to: {}", path.toAbsolutePath());
+		JadxProject project = mainWindow.getProject();
+		project.setMappingsPath(path);
+		project.updatePluginOptions(options -> {
+			options.put(RenameMappingsOptions.FORMAT_OPT, mappingFormat.name());
+			options.put(RenameMappingsOptions.INVERT_OPT, "no");
+		});
+		saveInBackground(mappingFormat, path, s -> {
+			mappingNode = null;
+			mainWindow.reloadTree();
+		});
+	}
+
+	private MappingFormat resolveFormat(Path path, @Nullable String format) {
+		if (format != null && !format.isBlank()) {
+			try {
+				return MappingFormat.valueOf(format.trim().toUpperCase(Locale.ROOT));
+			} catch (IllegalArgumentException e) {
+				throw new IllegalArgumentException("Unknown mapping format: " + format);
+			}
+		}
+		try {
+			return MappingReader.detectFormat(path);
+		} catch (IOException e) {
+			throw new IllegalArgumentException("Failed to detect mapping format for: " + path, e);
+		}
 	}
 
 	private void saveMappings() {

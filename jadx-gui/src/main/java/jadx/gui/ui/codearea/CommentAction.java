@@ -123,6 +123,18 @@ public class CommentAction extends CodeAreaAction implements DefaultPopupMenuLis
 	}
 
 	/**
+	 * Build the blank comment reference for the code at {@code pos} in {@code codeArea}.
+	 *
+	 * <p>Public static variant for the automation bridge: it lets an agent add a comment at an
+	 * arbitrary offset (class/method/field/instruction) without going through the dialog.
+	 *
+	 * @return a comment with empty text and resolved node/instruction refs, or {@code null}
+	 */
+	public static @Nullable ICodeComment computeCommentRef(CodeArea codeArea, int pos) {
+		return new CommentAction(codeArea).getCommentRef(pos);
+	}
+
+	/**
 	 * Check if possible insert comment at current line.
 	 *
 	 * @return blank code comment object (comment string empty)

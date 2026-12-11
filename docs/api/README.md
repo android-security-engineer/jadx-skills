@@ -8,7 +8,7 @@
 
 | | GUI 模式 | 无头模式 |
 |---|---|---|
-| 入口 | `jadx-ai-gui` 插件，HTTP `127.0.0.1:8650` | `jadx-ai` CLI / stdio MCP / HTTP `:8666` / TCP `:17530` |
+| 入口 | `jadx-ai-gui` 插件，HTTP `127.0.0.1:8650` | `jadx-ai` CLI / stdio MCP / HTTP `:8666` / TCP `:17540` |
 | 是否需要图形环境 | **是**（真 JADX GUI 在跑） | 否 |
 | 能否加载 APK | 否（只能读 GUI 已打开的那个工程） | 是（`session-open` / CLI 输入 / `-Djadx.server.input`） |
 | 能否改界面 | 是（15 个语义动作：开 Tab、切 Java/Smali、跳转、选区、搜索） | 无界面可改 |

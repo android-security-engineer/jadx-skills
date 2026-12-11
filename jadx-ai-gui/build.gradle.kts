@@ -19,6 +19,9 @@ dependencies {
 	// in our call sites' signatures; the implementation class itself stays GUI-provided.
 	compileOnly(libs.moderndocking.ui)
 	compileOnly(libs.moderndocking.single.app)
+	// LogCollector extends logback's AppenderBase and LogEvent exposes Level; the GUI supplies
+	// logback at runtime, so it must be on the plugin's compile classpath too.
+	compileOnly(libs.logback.classic)
 
 	implementation("io.javalin:javalin:6.7.0")
 	implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")

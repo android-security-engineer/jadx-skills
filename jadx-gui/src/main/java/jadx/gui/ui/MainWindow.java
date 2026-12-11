@@ -91,6 +91,7 @@ import jadx.api.JavaNode;
 import jadx.api.ResourceFile;
 import jadx.api.gui.IMainWindow;
 import jadx.api.plugins.events.JadxEvents;
+import jadx.api.plugins.events.types.NodeRenamedByUser;
 import jadx.api.plugins.events.types.ReloadProject;
 import jadx.api.plugins.events.types.ReloadSettingsWindow;
 import jadx.api.plugins.utils.CommonFileUtils;
@@ -99,6 +100,7 @@ import jadx.core.Jadx;
 import jadx.core.dex.nodes.ClassNode;
 import jadx.core.dex.nodes.FieldNode;
 import jadx.core.dex.nodes.MethodNode;
+import jadx.core.export.ExportGradleType;
 import jadx.core.utils.ListUtils;
 import jadx.core.utils.StringUtils;
 import jadx.core.utils.android.AndroidManifestParser;
@@ -138,8 +140,10 @@ import jadx.gui.treemodel.JLoadableNode;
 import jadx.gui.treemodel.JNode;
 import jadx.gui.treemodel.JPackage;
 import jadx.gui.treemodel.JResource;
+import jadx.gui.treemodel.JRenameNode;
 import jadx.gui.treemodel.JRoot;
 import jadx.gui.ui.action.ActionModel;
+import jadx.gui.ui.action.IShortcutAction;
 import jadx.gui.ui.action.JadxGuiAction;
 import jadx.gui.ui.codearea.AbstractCodeArea;
 import jadx.gui.ui.codearea.AbstractCodeContentPanel;
@@ -829,6 +833,67 @@ public class MainWindow extends JFrame implements IMainWindow {
 		backgroundExecutor.cancelAll();
 	}
 
+	/** Save the current project to an explicit path (no dialog); mirrors File > Save As. */
+	public void saveProjectAsToPath(Path path) {
+		Path savePath = path;
+		if (!savePath.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(JadxProject.PROJECT_EXTENSION)) {
+			savePath = savePath.resolveSibling(savePath.getFileName() + "." + JadxProject.PROJECT_EXTENSION);
+		}
+		project.saveAs(savePath);
+		settings.addRecentProject(savePath);
+		update();
+	}
+
+	/** Save the project when it already has a location; mirrors File > Save. */
+	public void saveProjectAction() {
+		saveProject();
+	}
+
+	/** Close the main window (running the same shutdown path as File > Exit). */
+	public void closeWindowAction() {
+		closeWindow();
+	}
+
+	/**
+	 * Rename a class/method/field node with no dialog, exactly like confirming the rename dialog.
+	 *
+	 * @param node    a {@link JRenameNode}; fails if the node type cannot be renamed
+	 * @param newName the new name (empty to reset to the original)
+	 */
+	public void startRename(JNode node, String newName) {
+		if (!(node instanceof JRenameNode)) {
+			throw new IllegalArgumentException("Node cannot be renamed: " + node.getClass().getSimpleName());
+		}
+		JRenameNode renameNode = (JRenameNode) node;
+		if (!renameNode.canRename()) {
+			throw new IllegalArgumentException("Node cannot be renamed: " + node.getName());
+		}
+		String target = newName == null ? "" : newName.trim();
+		if (!target.isEmpty() && !renameNode.isValidName(target)) {
+			throw new IllegalArgumentException("Invalid new name: " + target);
+		}
+		NodeRenamedByUser event = new NodeRenamedByUser(renameNode.getJavaNode().getCodeNodeRef(),
+				renameNode.getName(), target);
+		event.setRenameNode(renameNode);
+		event.setResetName(target.isEmpty());
+		events().send(event);
+	}
+
+	/** Export all sources and/or resources to a directory; mirrors File > Export. */
+	public void exportProjectTo(File saveDir, boolean gradle) {
+		JadxArgs args = wrapper.getArgs();
+		if (gradle) {
+			args.setExportGradleType(ExportGradleType.AUTO);
+			args.setSkipSources(false);
+			args.setSkipResources(false);
+		} else {
+			args.setExportGradleType(null);
+			args.setSkipSources(false);
+			args.setSkipResources(false);
+		}
+		backgroundExecutor.execute(new ExportTask(this, wrapper, saveDir));
+	}
+
 	public void exportProject() {
 		ExportProjectDialog dialog = new ExportProjectDialog(this, props -> {
 			JadxArgs args = wrapper.getArgs();
@@ -887,6 +952,21 @@ public class MainWindow extends JFrame implements IMainWindow {
 		setFlattenPackage(!isFlattenPackage);
 	}
 
+	/** Public entry so plugins can drive the same action as the View menu item. */
+	public void toggleFlattenPackageAction() {
+		toggleFlattenPackage();
+	}
+
+	public boolean isFlattenPackage() {
+		return isFlattenPackage;
+	}
+
+	public void setFlattenPackageAction(boolean value) {
+		if (isFlattenPackage != value) {
+			setFlattenPackage(value);
+		}
+	}
+
 	private void setFlattenPackage(boolean value) {
 		isFlattenPackage = value;
 		settings.setFlattenPackage(isFlattenPackage);
@@ -910,6 +990,17 @@ public class MainWindow extends JFrame implements IMainWindow {
 		deobfToggleBtn.setSelected(deobfOn);
 		deobfMenuItem.setState(deobfOn);
 		reopen();
+	}
+
+	/** Public entry so plugins can toggle deobfuscation exactly like the Tools menu item. */
+	public void toggleDeobfuscationAction() {
+		toggleDeobfuscation();
+	}
+
+	public void setDeobfuscationEnabled(boolean enabled) {
+		if (settings.isDeobfuscationOn() != enabled) {
+			toggleDeobfuscation();
+		}
 	}
 
 	private boolean nodeClickAction(@Nullable Object obj) {
@@ -1599,6 +1690,82 @@ public class MainWindow extends JFrame implements IMainWindow {
 		openSettings(null);
 	}
 
+	/** Public entry to open the Preferences window (menus call {@link #openSettings()}). */
+	public void openSettingsWindow() {
+		openSettings(null);
+	}
+
+	/** Set the project-tree filter text programmatically (like typing in the filter box). */
+	public void setTreeFilter(@Nullable String text) {
+		treeFilterField.setText(text == null ? "" : text);
+	}
+
+	/** Navigate the tree selection to the current editor tab (the toolbar's "Sync"). */
+	public void syncEditorWithTree() {
+		editorSyncManager.sync();
+	}
+
+	/**
+	 * Fire the menu/toolbar action registered for {@code actionModel}, exactly as if the user
+	 * clicked its menu entry or pressed its shortcut.
+	 *
+	 * <p>Actions that open a file-chooser dialog will still open one; the automation API prefers
+	 * explicit-path endpoints for those. Returns {@code false} if no action is bound to the model.
+	 */
+	public boolean runActionModel(@Nullable ActionModel actionModel) {
+		if (actionModel == null) {
+			throw new IllegalArgumentException("action is required");
+		}
+		JMenuItem item = findMenuItemByActionModelInBar(getJMenuBar(), actionModel);
+		if (item == null) {
+			return false;
+		}
+		Action action = item.getAction();
+		if (action == null) {
+			return false;
+		}
+		if (!item.isEnabled()) {
+			throw new IllegalArgumentException("Menu action is disabled in the current state: " + actionModel.name());
+		}
+		action.actionPerformed(new ActionEvent(item, ActionEvent.ACTION_PERFORMED, "automation"));
+		return true;
+	}
+
+	private static @Nullable JMenuItem findMenuItemByActionModelInBar(@Nullable javax.swing.JMenuBar bar,
+			ActionModel actionModel) {
+		if (bar == null) {
+			return null;
+		}
+		for (int i = 0; i < bar.getMenuCount(); i++) {
+			JMenuItem found = findMenuItemByActionModel(bar.getMenu(i), actionModel);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static @Nullable JMenuItem findMenuItemByActionModel(@Nullable JMenuItem root, ActionModel actionModel) {
+		if (root == null) {
+			return null;
+		}
+		Action action = root.getAction();
+		if (action instanceof IShortcutAction
+				&& ((IShortcutAction) action).getActionModel() == actionModel) {
+			return root;
+		}
+		if (root instanceof JMenu) {
+			JMenu menu = (JMenu) root;
+			for (int i = 0; i < menu.getItemCount(); i++) {
+				JMenuItem found = findMenuItemByActionModel(menu.getItem(i), actionModel);
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return null;
+	}
+
 	private void openSettings(@Nullable String navigateTo) {
 		settingsOpen = true;
 
@@ -1744,6 +1911,11 @@ public class MainWindow extends JFrame implements IMainWindow {
 		loadListeners.removeIf(listener -> listener.update(loaded));
 	}
 
+	/** Whether the current project has finished loading; safe to read from any thread. */
+	public boolean isLoaded() {
+		return loaded;
+	}
+
 	public void addTreeUpdateListener(Consumer<JRoot> listener) {
 		treeUpdateListener.add(listener);
 	}
@@ -1796,8 +1968,15 @@ public class MainWindow extends JFrame implements IMainWindow {
 		return treeFilterField;
 	}
 
-	public JDebuggerPanel getDebuggerPanel() {
-		initDebuggerPanel();
+	/**
+	 * The live debugger panel, or {@code null} when no debug session has initialized one.
+	 *
+	 * <p>Reading this must not have UI side effects: the previous implementation called
+	 * {@link #initDebuggerPanel()}, so a read-only API call (e.g. "is a debugger attached?")
+	 * created the panel and re-docked it, pushing the editors out of the way. Callers that
+	 * genuinely want to show the panel use {@link #showDebuggerPanel()}.
+	 */
+	public @Nullable JDebuggerPanel getDebuggerPanel() {
 		return debuggerPanel;
 	}
 
@@ -1807,6 +1986,11 @@ public class MainWindow extends JFrame implements IMainWindow {
 
 	public void showDebuggerPanel() {
 		initDebuggerPanel();
+	}
+
+	/** Hide the debugger panel and forget the instance; mirrors closing it from its dock header. */
+	public void hideDebuggerPanel() {
+		destroyDebuggerPanel();
 	}
 
 	public void destroyDebuggerPanel() {
@@ -1832,15 +2016,35 @@ public class MainWindow extends JFrame implements IMainWindow {
 	}
 
 	public void showLogViewer(LogOptions logOptions) {
-		UiUtils.uiRun(() -> {
-			if (logPanel == null) {
-				logPanel = new LogPanel(this, logOptions);
-				docking.setContent(Panel.LOG, logPanel);
-			} else {
-				logPanel.applyLogOptions(logOptions);
-			}
-			docking.show(Panel.LOG);
-		});
+		UiUtils.uiRun(() -> showLogViewerSync(logOptions));
+	}
+
+	/**
+	 * Show the log panel synchronously (must run on the EDT). Used when the caller needs the
+	 * panel state to be reflected immediately after the call, e.g. the GUI automation API.
+	 */
+	public void showLogViewerSync(LogOptions logOptions) {
+		if (logPanel == null) {
+			logPanel = new LogPanel(this, logOptions);
+			docking.setContent(Panel.LOG, logPanel);
+		} else {
+			logPanel.applyLogOptions(logOptions);
+		}
+		docking.show(Panel.LOG);
+	}
+
+	/** Hide (and dispose) the log panel; mirrors closing it from its dock header. */
+	public void hideLogViewer() {
+		UiUtils.uiRun(this::hideDockedLog);
+	}
+
+	/** Hide the log panel synchronously (must run on the EDT). */
+	public void hideLogViewerSync() {
+		hideDockedLog();
+	}
+
+	public boolean isLogPanelShown() {
+		return logPanel != null && docking.isShown(DockingManager.Panel.LOG);
 	}
 
 	private void hideDockedLog() {
@@ -1878,6 +2082,17 @@ public class MainWindow extends JFrame implements IMainWindow {
 				quickTabsTree = null;
 			}
 		}
+	}
+
+	/** Public entry so plugins can show/hide Quick Tabs exactly like the View menu item. */
+	public void setQuickTabsVisible(boolean visible) {
+		setQuickTabsVisibility(visible);
+		settings.saveDockQuickTabs(visible);
+		quickTabsAction.setSelected(visible);
+	}
+
+	public boolean isQuickTabsVisible() {
+		return quickTabsTree != null;
 	}
 
 	public JMenu getPluginsMenu() {

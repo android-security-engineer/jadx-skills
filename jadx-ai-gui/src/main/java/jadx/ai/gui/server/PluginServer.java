@@ -164,6 +164,7 @@ public class PluginServer implements HealthServer {
         DebugRoutes debugRoutes = new DebugRoutes(mainWindow);
         XrefsRoutes xrefsRoutes = new XrefsRoutes(mainWindow);
         GuiRoutes guiRoutes = new GuiRoutes(mainWindow);
+        GuiAutomationRoutes automation = new GuiAutomationRoutes(mainWindow);
 
         // --- General & Health ---
         app.get("/health", generalRoutes::handleHealth);
@@ -174,6 +175,47 @@ public class PluginServer implements HealthServer {
         // --- Semantic GUI bridge ---
         app.get("/gui/state", guiRoutes::handleState);
         app.post("/gui/action", guiRoutes::handleAction);
+
+        // --- Project / input / status / screenshot / logs / settings ---
+        app.get("/project", automation::handleProjectInfo);
+        app.post("/project/action", automation::handleProjectAction);
+        app.get("/status", automation::handleStatus);
+        app.get("/screenshot", automation::handleScreenshot);
+        app.get("/logs", automation::handleLogs);
+        app.get("/settings", automation::handleSettings);
+        app.post("/settings/action", automation::handleSettingsAction);
+
+        // --- Dock panels / layout ---
+        app.post("/panel/action", automation::handlePanelAction);
+
+        // --- Search dialogs ---
+        app.post("/search/dialog", automation::handleSearchDialog);
+        app.post("/search/run", automation::handleSearchRun);
+
+        // --- Comments ---
+        app.post("/comment/action", automation::handleCommentAction);
+
+        // --- Graphs / usage / go-to-declaration ---
+        app.post("/graph", automation::handleGraphAction);
+        app.post("/usage-dialog", automation::handleUsageDialog);
+        app.post("/goto-declaration", automation::handleGoToDeclaration);
+        app.post("/code/action", automation::handleCodeAction);
+
+        // --- Tabs / editor / debugger / hex / class export ---
+        app.post("/tab/action", automation::handleTabAction);
+        app.post("/editor/action", automation::handleEditorPaint);
+        app.post("/debugger/action", automation::handleDebuggerAction);
+        app.post("/hex/action", automation::handleHexAction);
+        app.post("/export-class", automation::handleExportClass);
+
+        // --- Dialogs / mappings / navigation ---
+        app.post("/dialog/action", automation::handleDialogAction);
+        app.post("/mappings/action", automation::handleMappingsAction);
+        app.post("/navigation/action", automation::handleNavigationAction);
+        app.post("/breakpoint/action", automation::handleBreakpointAction);
+        app.post("/menu/action", automation::handleMenuAction);
+        app.get("/actions", automation::handleActionsList);
+        app.post("/action/run", automation::handleActionRun);
 
         // --- Class & Code Navigation ---
         app.get("/current-class", classRoutes::handleCurrentClass);

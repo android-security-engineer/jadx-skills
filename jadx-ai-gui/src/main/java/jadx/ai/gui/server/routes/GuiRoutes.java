@@ -146,11 +146,54 @@ public class GuiRoutes {
             case "collapse_tree":
                 mainWindow.getTree().collapsePath(treePathFor(resolveTreeNode(request)));
                 break;
+            case "hide_tab": {
+                node = requireClass(className);
+                mainWindow.getTabsController().setTabHidden(node, GuiRequestUtils.optionalBoolean(request, "hidden", true));
+                break;
+            }
+            case "preview_tab": {
+                node = requireClass(className);
+                mainWindow.getTabsController().previewTab(node);
+                break;
+            }
+            case "open_in_background": {
+                node = requireClass(className);
+                mainWindow.getTabsController().openTab(node, true, false);
+                break;
+            }
+            case "scroll_to_offset": {
+                selectClassIfProvided(className);
+                AbstractCodeArea area = requireCurrentCodeArea();
+                int offset = GuiRequestUtils.requiredInt(request, "offset");
+                int length = area.getDocument().getLength();
+                if (offset < 0 || offset > length) {
+                    throw new IllegalArgumentException("offset must be between 0 and " + length);
+                }
+                area.setCaretPosition(offset);
+                area.scrollToPos(offset);
+                break;
+            }
+            case "select_method_under_caret": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof jadx.gui.ui.codearea.CodeArea)) {
+                    throw new IllegalArgumentException("Selected tab is not a Java editor");
+                }
+                jadx.gui.treemodel.JNode under = ((jadx.gui.ui.codearea.CodeArea) area).getEnclosingNodeUnderCaret();
+                if (under == null) {
+                    throw new IllegalArgumentException("No method/field node under the caret");
+                }
+                mainWindow.getTabsController().codeJump(under);
+                break;
+            }
+            case "reset_layout":
+                mainWindow.getDocking().resetLayout();
+                break;
             default:
                 throw new IllegalArgumentException("Unknown GUI action: " + action
                         + ". Supported actions: open_class, select_tab, close_tab, show_smali, show_java, "
                         + "set_editor_mode, toggle_split_view, select_tree_node, select_method, select_field, "
-                        + "goto_location, set_selection, search, expand_tree, collapse_tree");
+                        + "goto_location, set_selection, search, expand_tree, collapse_tree, hide_tab, "
+                        + "preview_tab, open_in_background, scroll_to_offset, select_method_under_caret, reset_layout");
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -190,7 +233,8 @@ public class GuiRoutes {
                 "open_class", "select_tab", "close_tab", "show_smali", "show_java", "set_editor_mode",
                 "toggle_split_view", "select_tree_node",
                 "select_method", "select_field", "goto_location", "set_selection", "search",
-                "expand_tree", "collapse_tree"));
+                "expand_tree", "collapse_tree", "hide_tab", "preview_tab", "open_in_background",
+                "scroll_to_offset", "select_method_under_caret", "reset_layout"));
         return state;
     }
 

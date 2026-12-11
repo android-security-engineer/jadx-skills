@@ -49,7 +49,9 @@ class CapabilityRegistryTest {
 				"open_class", "select_tab", "close_tab", "select_tree_node",
 				"select_method", "select_field", "show_smali", "show_java",
 				"set_editor_mode", "toggle_split_view", "goto_location",
-				"set_selection", "search", "expand_tree", "collapse_tree")));
+				"set_selection", "search", "expand_tree", "collapse_tree",
+				"hide_tab", "preview_tab", "open_in_background", "scroll_to_offset",
+				"select_method_under_caret", "reset_layout")));
 	}
 
 	@Test
@@ -65,7 +67,11 @@ class CapabilityRegistryTest {
 		assertTrue(names.containsAll(Set.of(
 				"gui_state", "gui_action", "health", "current_class", "class_source",
 				"smali_of_class", "methods_of_class", "fields_of_class", "search_classes_by_keyword", "xrefs_to_class",
-				"manifest", "strings", "rename_class", "debug_threads", "cache_stats")));
+				"manifest", "strings", "rename_class", "debug_threads", "cache_stats",
+				"project_info", "project_action", "status", "screenshot", "logs", "settings", "settings_action",
+				"panel_action", "search_dialog", "search_run", "comment_action", "graph_action", "usage_dialog", "code_action",
+				"goto_declaration", "tab_action", "editor_action", "debugger_action", "hex_action", "export_class",
+				"dialog_action", "mappings_action", "navigation_action", "breakpoint_action", "menu_action", "actions", "action_run")));
 	}
 
 	/**
@@ -90,6 +96,11 @@ class CapabilityRegistryTest {
 	/** Routes wired in {@code PluginServer.registerRoutes()}; keep in sync with that method. */
 	private static final Set<String> GUI_ROUTES = Set.of(
 			"health", "capabilities", "gui/state", "gui/action",
+			"project", "project/action", "status", "screenshot", "logs", "settings", "settings/action",
+			"panel/action", "search/dialog", "search/run", "comment/action", "graph", "usage-dialog", "goto-declaration",
+			"code/action",
+			"tab/action", "editor/action", "debugger/action", "hex/action", "export-class",
+			"dialog/action", "mappings/action", "navigation/action", "breakpoint/action", "menu/action", "actions", "action/run",
 			"current-class", "all-classes", "selected-text", "class-source", "smali-of-class",
 			"methods-of-class", "fields-of-class", "main-application-classes-code",
 			"main-application-classes-names", "main-activity", "search-classes-by-keyword",
