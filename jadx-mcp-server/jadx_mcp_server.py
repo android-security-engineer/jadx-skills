@@ -575,9 +575,15 @@ async def gui_export_class(class_name: str, path: str, format: str = "java") -> 
 
 
 @mcp.tool()
-async def gui_open_dialog(action: str) -> dict:
-    """Open a built-in dialog: open_settings, adb, quark, about."""
-    return await automation_tools.dialog_action(action)
+async def gui_open_dialog(action: str, path: str = "", window: str = "", value: str = "") -> dict:
+    """Open a built-in dialog (open_settings/adb/quark/about), or drive a modal one.
+
+    ``save_option`` with value ASK|NEVER|ALWAYS sets the unsaved-project policy (avoids the
+    blocking prompt before Open/New). ``select_file`` with ``window`` (a /windows dialog path)
+    and ``path`` takes over a JFileChooser and approves it. ``close_all_file_choosers`` clears
+    leftover choosers.
+    """
+    return await automation_tools.dialog_action(action, path, window, value)
 
 
 @mcp.tool()
@@ -627,6 +633,66 @@ async def gui_search(
     return await automation_tools.search_run(
         query, classes, methods, fields, code, comments, ignore_case, regex, package, limit
     )
+
+
+# ---------------------------------------------------------------------------
+# Whole-UI control: headless commands in-GUI, and widget-level window control.
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def gui_list_analysis_commands() -> dict:
+    """Every analysis command this GUI can run against its live decompiler (the headless set)."""
+    return await automation_tools.list_analysis_commands()
+
+
+@mcp.tool()
+async def gui_execute_command(command: str, args: dict = None) -> dict:
+    """Run an analysis command (from gui_list_analysis_commands) against the loaded project.
+
+    ``args`` uses the headless /execute keys, e.g. {"class": "com.example.A"} for
+    ``decompile``, or {"query": "ssl", "type": "string"} for ``search``.
+    """
+    return await automation_tools.execute_analysis_command(command, args)
+
+
+@mcp.tool()
+async def gui_windows() -> dict:
+    """Every live window (main frame, dialogs, graphs) with a stable address and title."""
+    return await automation_tools.gui_windows()
+
+
+@mcp.tool()
+async def gui_widgets(window: str = "main", query: str = "", names_only: bool = False) -> dict:
+    """List a window's Swing components with paths; use the path with gui_widget_action."""
+    return await automation_tools.gui_widgets(window, query, names_only)
+
+
+@mcp.tool()
+async def gui_widget_action(
+    action: str, path: str = "", window: str = "main", text: str = "", key: str = "",
+    ctrl: bool = False, shift: bool = False, alt: bool = False, index: int = -1,
+    title: str = "", clear: bool = False, submit: bool = False,
+) -> dict:
+    """Act on a component by path from gui_widgets.
+
+    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window.
+    """
+    return await automation_tools.gui_widget_action(
+        action, path, window, text, key, ctrl, shift, alt, index, title, clear, submit
+    )
+
+
+@mcp.tool()
+async def gui_window_screenshot(window: str = "main", max_width: int = 0,
+                                grayscale: bool = False) -> dict:
+    """PNG of any window (including unshown/modal dialogs), base64-encoded for inline viewing."""
+    return await automation_tools.gui_window_screenshot_base64(window, max_width, grayscale)
+
+
+@mcp.tool()
+async def gui_background_job() -> dict:
+    """Whether a load/export/decompile is running and how far along it is."""
+    return await automation_tools.gui_background_job()
 
 
 def main():

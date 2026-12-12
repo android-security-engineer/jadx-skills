@@ -89,4 +89,27 @@ public class ProgressPanel extends JPanel {
 	public void setCancelButtonVisible(boolean visible) {
 		cancelButton.setVisible(visible);
 	}
+
+	// Read-only accessors for the automation bridge. Background jobs are the GUI's only
+	// long-running state an agent cannot infer from project/status, so it needs to poll them.
+
+	public String getProgressLabelText() {
+		return progressLabel.getText();
+	}
+
+	public int getProgressValue() {
+		return progressBar.getValue();
+	}
+
+	public boolean isProgressIndeterminate() {
+		return progressBar.isIndeterminate();
+	}
+
+	public boolean isProgressShown() {
+		return isVisible();
+	}
+
+	public boolean isCancelButtonVisible() {
+		return cancelButton.isVisible();
+	}
 }

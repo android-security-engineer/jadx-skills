@@ -14,6 +14,13 @@ dependencies {
 	compileOnly(project(":jadx-gui"))
 	compileOnly(project(":jadx-gui-api"))
 	compileOnly(project(":jadx-core"))
+	// The analysis command layer (CommandDispatch + 129 commands) and the non-owning
+	// AnalysisSession adapter live in jadx-ai-cli. Pinning it to compileOnly keeps the plugin
+	// jar thin: the GUI distribution must ship jadx-ai-cli and its input plugins at runtime
+	// (see the jadx-gui runtime classpath), which is what makes /execute work in-GUI.
+	compileOnly(project(":jadx-ai-cli"))
+	compileOnly(project(":jadx-static-analysis"))
+	compileOnly("info.picocli:picocli:4.7.5")
 	compileOnly("com.fifesoft:rsyntaxtextarea:3.6.1")
 	// TabbedPane (jadx-gui) implements ModernDocking's DockingListener, so its types appear
 	// in our call sites' signatures; the implementation class itself stays GUI-provided.

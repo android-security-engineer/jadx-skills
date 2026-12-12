@@ -78,6 +78,10 @@ public class JadxAIMCP implements JadxPlugin {
                 logger.error("JADX-AI-MCP Plugin: Main Window is null.");
                 return;
             }
+            // A menu action driven over HTTP must answer its request. JADX's error paths show a
+            // modal box (which parks the calling request in a nested event loop), so switch the
+            // window into automation mode: failures throw, the endpoint returns a 4xx.
+            this.mainWindow.setAutomationMode(true);
 
             // 1. Initialize Config
             prefs = Preferences.userNodeForPackage(JadxAIMCP.class);

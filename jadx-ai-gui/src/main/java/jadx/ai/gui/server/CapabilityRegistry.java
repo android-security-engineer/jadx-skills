@@ -53,6 +53,20 @@ public final class CapabilityRegistry {
 				"Perform a semantic GUI action (see gui_actions): open/select/close classes, jump, search, expand the tree.");
 		add(caps, "health", "/health", "system", "Health check for the plugin HTTP server.");
 
+		// --- Whole-UI control: every window, every component, the headless command layer ---
+		add(caps, "commands", "/commands", "system",
+				"Every analysis command the GUI can execute against its live decompiler (the headless command set).");
+		add(caps, "execute", "/execute", "system",
+				"Run any analysis command from /commands against the loaded project, in the GUI process.");
+		add(caps, "windows", "/windows", "system",
+				"Every live window (main frame, dialogs, graph windows) with a stable address and title.");
+		add(caps, "widgets", "/widgets", "system",
+				"Enumerate a window's Swing component tree with stable paths (content/menubar/popup subtrees).");
+		add(caps, "widget_action", "/widget/action", "system",
+				"Act on a component by path: click, type, key, focus, select_tab, select_row, dismiss, show_window.");
+		add(caps, "window_screenshot", "/window-screenshot", "system",
+				"PNG of any window, including unshown/modal dialogs (?window=dialog:Title&max_width=...&grayscale=true).");
+
 		add(caps, "current_class", "/current-class", "navigation",
 				"Fully-qualified name of the currently selected class.");
 		add(caps, "all_classes", "/all-classes", "navigation", "List every class in the loaded project.");
@@ -138,7 +152,9 @@ public final class CapabilityRegistry {
 		add(caps, "export_class", "/export-class", "refactor",
 				"Write one class to a file as java/smali/simple/fallback.");
 		add(caps, "dialog_action", "/dialog/action", "system",
-				"Open built-in dialogs: settings window, ADB/device dialog, Quark, About.");
+				"Open built-in dialogs (settings/ADB/Quark/About); take over a modal JFileChooser "
+						+ "(select_file) or clear leftovers (close_all_file_choosers); set the unsaved-project "
+						+ "policy (save_option) so Open/New do not block on a prompt.");
 		add(caps, "mappings_action", "/mappings/action", "refactor",
 				"Import/export/close ProGuard and other rename mappings from an explicit path.");
 		add(caps, "navigation_action", "/navigation/action", "navigation",
@@ -200,6 +216,17 @@ public final class CapabilityRegistry {
 		action(actions, "select_method_under_caret", "Jump to the enclosing method/field node under the caret.",
 				List.of());
 		action(actions, "reset_layout", "Restore the default dock layout.", List.of());
+		action(actions, "expand_all_tree", "Expand every node in the project tree.", List.of());
+		action(actions, "collapse_all_tree", "Collapse every node in the project tree.", List.of());
+		action(actions, "select_tree_row", "Select a row index in the visible project tree.",
+				List.of("row*"));
+		action(actions, "locate_class_in_tree", "Select and scroll to a class's tree node without opening it.",
+				List.of("class_name*"));
+		action(actions, "fold_at_caret", "Toggle code folding for the region at the caret.", List.of());
+		action(actions, "fold_all", "Collapse every top-level foldable region in the current editor.", List.of());
+		action(actions, "unfold_all", "Expand every foldable region in the current editor.", List.of());
+		action(actions, "undo", "Undo the last editor edit (editable tabs only).", List.of());
+		action(actions, "redo", "Redo the last undone editor edit (editable tabs only).", List.of());
 		return actions;
 	}
 
@@ -226,6 +253,22 @@ public final class CapabilityRegistry {
 	}
 
 	private static boolean isPostPath(String path) {
-		return "/gui/action".equals(path) || "/cache-clear".equals(path);
+		// Every write endpoint is a POST; "/cache-clear" predates the convention.
+		if (path.equals("/gui/action") || path.equals("/cache-clear")) {
+			return true;
+		}
+		for (String postPath : POST_PATHS) {
+			if (postPath.equals(path)) {
+				return true;
+			}
+		}
+		return false;
 	}
+
+	private static final java.util.Set<String> POST_PATHS = java.util.Set.of(
+			"/project/action", "/settings/action", "/panel/action", "/search/dialog", "/search/run",
+			"/comment/action", "/graph", "/usage-dialog", "/goto-declaration", "/code/action",
+			"/tab/action", "/editor/action", "/debugger/action", "/hex/action", "/export-class",
+			"/dialog/action", "/mappings/action", "/navigation/action", "/breakpoint/action",
+			"/menu/action", "/action/run", "/execute", "/widget/action", "/cache-clear");
 }

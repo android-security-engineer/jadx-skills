@@ -151,6 +151,25 @@ public class GuiAutomationRoutes {
         status.put("log_shown", mainWindow.isLogPanelShown());
         status.put("quick_tabs_shown", mainWindow.isQuickTabsVisible());
         status.put("flatten_packages", mainWindow.isFlattenPackage());
+        // Long-running work (initial load, export, decompile-all) is only observable here; a
+        // client polling "loaded" cannot tell "still loading, 40%" from "load failed".
+        jadx.gui.ui.panel.ProgressPanel progress = mainWindow.getProgressPanel();
+        Map<String, Object> job = new LinkedHashMap<>();
+        if (progress == null) {
+            job.put("available", false);
+        } else {
+            job.put("available", true);
+            job.put("busy", progress.isProgressShown());
+            job.put("label", progress.getProgressLabelText());
+            job.put("indeterminate", progress.isProgressIndeterminate());
+            job.put("percent", progress.isProgressIndeterminate() ? -1 : progress.getProgressValue());
+            job.put("cancelable", progress.isCancelButtonVisible());
+        }
+        status.put("background_job", job);
+        status.put("gui_version", jadx.api.JadxDecompiler.getVersion());
+        // When true, a failing menu navigation throws (the endpoint answers 400) instead of
+        // showing a modal error box that would park the requesting HTTP call indefinitely.
+        status.put("automation_mode", mainWindow.isAutomationMode());
         return status;
     }
 
@@ -1304,9 +1323,76 @@ public class GuiAutomationRoutes {
                     case "about":
                         new jadx.gui.ui.dialog.AboutDialog().setVisible(true);
                         break;
+                    case "select_file": {
+                        // Drive a modal JFileChooser from the API: set the selected file/dir and
+                        // approve it, exactly as a human typing a path and pressing Enter. Without
+                        // this, a menu action that opens a chooser (File->Open, Save As, Export)
+                        // can only be finished by a person. The chooser is addressed by the
+                        // /windows path of the dialog that contains it.
+                        String windowPath = GuiRequestUtils.requiredText(request, "window");
+                        String rawPath = GuiRequestUtils.requiredText(request, "path");
+                        java.nio.file.Path path = java.nio.file.Path.of(rawPath);
+                        javax.swing.JFileChooser chooser = findChooser(windowPath);
+                        if (chooser == null) {
+                            throw new IllegalArgumentException("No JFileChooser in window '" + windowPath
+                                    + "' (open one first, e.g. POST /action/run {\"id\":\"OPEN\"})");
+                        }
+                        java.io.File file = path.toFile();
+                        if (file.exists() && file.isDirectory()) {
+                            chooser.setCurrentDirectory(file);
+                        } else {
+                            chooser.setSelectedFile(file);
+                            chooser.setCurrentDirectory(file.getParentFile());
+                        }
+                        if (GuiRequestUtils.optionalBoolean(request, "approve", true)) {
+                            chooser.approveSelection();
+                        }
+                        break;
+                    }
+                    case "close_all_file_choosers": {
+                        // A completed chooser whose caller request already finished can linger
+                        // (JADX opens/loads on another thread); leaving it blocks later Open
+                        // actions. Dispose it off the EDT: disposing a still-modal JFileChooser
+                        // runs its native peer teardown synchronously, which can stall the EDT
+                        // (and thus every later endpoint) on headless/Xvfb setups.
+                        java.util.List<java.awt.Window> choosers = new java.util.ArrayList<>();
+                        for (java.awt.Window window : java.awt.Window.getWindows()) {
+                            if (window instanceof java.awt.Dialog && ((java.awt.Dialog) window).isShowing()
+                                    && containedChooser(window) != null) {
+                                choosers.add(window);
+                            }
+                        }
+                        for (java.awt.Window window : choosers) {
+                            java.awt.EventQueue.invokeLater(() -> {
+                                try {
+                                    window.dispose();
+                                } catch (Exception ignored) {
+                                    // already gone
+                                }
+                            });
+                        }
+                        break;
+                    }
+                    case "save_option": {
+                        // The unsaved-project prompt before Open/New blocks automation: with no
+                        // human, ensureProjectIsSaved() shows a modal YES/NO/CANCEL and the
+                        // triggering request hangs. Setting this policy up front skips the prompt,
+                        // the same choice the prompt's "remember" checkbox persists.
+                        String value = GuiRequestUtils.requiredText(request, "value").trim().toUpperCase();
+                        jadx.gui.settings.data.SaveOptionEnum option;
+                        try {
+                            option = jadx.gui.settings.data.SaveOptionEnum.valueOf(value);
+                        } catch (IllegalArgumentException e) {
+                            throw new IllegalArgumentException("value must be one of ASK, NEVER, ALWAYS");
+                        }
+                        mainWindow.getSettings().setSaveOption(option);
+                        mainWindow.getSettings().sync();
+                        break;
+                    }
                     default:
                         throw new IllegalArgumentException("Unknown dialog action: " + action
-                                + ". Supported: open_settings, adb, quark, about");
+                                + ". Supported: open_settings, adb, quark, about, save_option, "
+                                + "select_file, close_all_file_choosers");
                 }
                 return okResult(action.trim().toLowerCase());
             }));
@@ -1530,6 +1616,67 @@ public class GuiAutomationRoutes {
         } catch (Exception e) {
             error(ctx, "Failed to run search", e);
         }
+    }
+
+    /**
+     * The {@link javax.swing.JFileChooser} inside a dialog addressed by its /windows path
+     * ({@code main} means the primary window). Modal choosers are not in the main window tree.
+     */
+    private javax.swing.JFileChooser findChooser(String windowPath) {
+        // /windows adds "#2", "#3" … to same-titled dialogs; the title lookup must ignore it.
+        String normalized = windowPath.replaceFirst("#\\d+$", "");
+        java.awt.Window target = null;
+        int matchedOrdinal = 0;
+        for (java.awt.Window window : java.awt.Window.getWindows()) {
+            String title = window instanceof java.awt.Dialog ? ((java.awt.Dialog) window).getTitle()
+                    : window instanceof java.awt.Frame ? ((java.awt.Frame) window).getTitle() : null;
+            String address = window instanceof java.awt.Dialog
+                    ? "dialog:" + (title == null ? "" : title)
+                    : "window:" + window.getClass().getSimpleName();
+            if ("main".equals(normalized)) {
+                if (window == mainWindow) {
+                    target = window;
+                    break;
+                }
+                continue;
+            }
+            if (title == null || !windowPath.toLowerCase().contains(title.toLowerCase())) {
+                continue;
+            }
+            // The #N suffix selects the Nth window with this title, matching /windows ordering.
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("#(\\d+)$").matcher(windowPath);
+            if (m.find()) {
+                matchedOrdinal++;
+                if (matchedOrdinal < Integer.parseInt(m.group(1))) {
+                    continue;
+                }
+            }
+            if (containsChooser(window)) {
+                target = window;
+                break;
+            }
+        }
+        return target == null ? null : containedChooser(target);
+    }
+
+    private static boolean containsChooser(java.awt.Window window) {
+        return containedChooser(window) != null;
+    }
+
+    private static javax.swing.JFileChooser containedChooser(java.awt.Component root) {
+        if (root instanceof javax.swing.JFileChooser) {
+            return (javax.swing.JFileChooser) root;
+        }
+        if (!(root instanceof java.awt.Container)) {
+            return null;
+        }
+        for (java.awt.Component child : ((java.awt.Container) root).getComponents()) {
+            javax.swing.JFileChooser found = containedChooser(child);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     private Map<String, Object> okResult(String action) {

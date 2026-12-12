@@ -51,7 +51,9 @@ class CapabilityRegistryTest {
 				"set_editor_mode", "toggle_split_view", "goto_location",
 				"set_selection", "search", "expand_tree", "collapse_tree",
 				"hide_tab", "preview_tab", "open_in_background", "scroll_to_offset",
-				"select_method_under_caret", "reset_layout")));
+				"select_method_under_caret", "reset_layout",
+				"expand_all_tree", "collapse_all_tree", "select_tree_row", "locate_class_in_tree",
+				"fold_at_caret", "fold_all", "unfold_all", "undo", "redo")));
 	}
 
 	@Test
@@ -96,6 +98,7 @@ class CapabilityRegistryTest {
 	/** Routes wired in {@code PluginServer.registerRoutes()}; keep in sync with that method. */
 	private static final Set<String> GUI_ROUTES = Set.of(
 			"health", "capabilities", "gui/state", "gui/action",
+			"commands", "execute", "windows", "widgets", "widget/action", "window-screenshot",
 			"project", "project/action", "status", "screenshot", "logs", "settings", "settings/action",
 			"panel/action", "search/dialog", "search/run", "comment/action", "graph", "usage-dialog", "goto-declaration",
 			"code/action",

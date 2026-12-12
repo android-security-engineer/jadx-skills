@@ -20,16 +20,37 @@ public class AnalysisSession {
 	private final JadxDecompiler decompiler;
 	private final DaemonCache cache;
 	private final long createdAt;
+	private final boolean ownsDecompiler;
 	private long lastAccessedAt;
 
 	public AnalysisSession(String sessionId, String inputPath, JadxArgs jadxArgs) throws Exception {
+		this(sessionId, inputPath, new JadxDecompiler(jadxArgs), true);
+		this.decompiler.load();
+	}
+
+	/**
+	 * Wrap an already-loaded decompiler owned by someone else (the JADX GUI's live
+	 * {@code JadxDecompiler}). The caller keeps ownership: {@link #close()} must not close a
+	 * decompiler this session did not create, or stopping the analysis server would tear down
+	 * the GUI the user is working in.
+	 */
+	public AnalysisSession(String sessionId, String inputPath, JadxDecompiler external) {
+		this(sessionId, inputPath, external, false);
+	}
+
+	private AnalysisSession(String sessionId, String inputPath, JadxDecompiler decompiler, boolean ownsDecompiler) {
 		this.sessionId = sessionId;
 		this.inputPath = inputPath;
-		this.decompiler = new JadxDecompiler(jadxArgs);
-		this.decompiler.load();
+		this.decompiler = decompiler;
+		this.ownsDecompiler = ownsDecompiler;
 		this.cache = new DaemonCache(5 * 60_000, 500); // 5min TTL, 500 entries
 		this.createdAt = System.currentTimeMillis();
 		this.lastAccessedAt = this.createdAt;
+	}
+
+	/** Whether this session created (and therefore must close) its decompiler. */
+	public boolean isOwnsDecompiler() {
+		return ownsDecompiler;
 	}
 
 	public String getSessionId() {
@@ -84,9 +105,11 @@ public class AnalysisSession {
 	}
 
 	public void close() {
-		try {
-			decompiler.close();
-		} catch (Exception ignored) {
+		if (ownsDecompiler) {
+			try {
+				decompiler.close();
+			} catch (Exception ignored) {
+			}
 		}
 		cache.invalidateAll();
 	}

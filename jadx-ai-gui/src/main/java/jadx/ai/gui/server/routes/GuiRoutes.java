@@ -46,6 +46,8 @@ public class GuiRoutes {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final int DEFAULT_MAX_TEXT_CHARS = 100_000;
     private static final int MAX_TEXT_CHARS = 1_000_000;
+    /** Default row budget for {@code expand_all_tree}; each class adds one lazy decompile. */
+    private static final int DEFAULT_EXPAND_ALL_MAX_NODES = 500;
 
     private final MainWindow mainWindow;
 
@@ -146,6 +148,31 @@ public class GuiRoutes {
             case "collapse_tree":
                 mainWindow.getTree().collapsePath(treePathFor(resolveTreeNode(request)));
                 break;
+            case "expand_all_tree":
+                expandAllTreeNodes(GuiRequestUtils.optionalInt(request, "max_nodes", DEFAULT_EXPAND_ALL_MAX_NODES));
+                break;
+            case "collapse_all_tree":
+                mainWindow.getTree().collapseRow(0);
+                // Collapsing the root leaves every descendant path collapsed with it, but the
+                // selection and scroll position were still pointing at a now-invisible row.
+                mainWindow.getTree().setSelectionRow(0);
+                break;
+            case "select_tree_row": {
+                int row = GuiRequestUtils.requiredInt(request, "row");
+                JTree tree = mainWindow.getTree();
+                if (row < 0 || row >= tree.getRowCount()) {
+                    throw new IllegalArgumentException("row must be between 0 and " + (tree.getRowCount() - 1));
+                }
+                tree.setSelectionRow(row);
+                tree.scrollRowToVisible(row);
+                break;
+            }
+            case "locate_class_in_tree": {
+                node = requireClass(className);
+                mainWindow.selectNodeInTree(attachedTreeNode(node));
+                mainWindow.getTree().scrollPathToVisible(new TreePath(attachedTreeNode(node).getPath()));
+                break;
+            }
             case "hide_tab": {
                 node = requireClass(className);
                 mainWindow.getTabsController().setTabHidden(node, GuiRequestUtils.optionalBoolean(request, "hidden", true));
@@ -185,6 +212,74 @@ public class GuiRoutes {
                 mainWindow.getTabsController().codeJump(under);
                 break;
             }
+            case "fold_at_caret": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof org.fife.ui.rsyntaxtextarea.RSyntaxTextArea)) {
+                    throw new IllegalArgumentException("Selected tab has no code folding support");
+                }
+                org.fife.ui.rsyntaxtextarea.RSyntaxTextArea rsta =
+                        (org.fife.ui.rsyntaxtextarea.RSyntaxTextArea) area;
+                org.fife.ui.rsyntaxtextarea.folding.FoldManager folds = rsta.getFoldManager();
+                if (folds == null || !folds.isCodeFoldingSupportedAndEnabled()) {
+                    throw new IllegalArgumentException("Code folding is disabled in this editor");
+                }
+                int line = rsta.getCaretLineNumber();
+                org.fife.ui.rsyntaxtextarea.folding.Fold fold = folds.getFoldForLine(line);
+                if (fold == null) {
+                    // A caret inside a collapsed region belongs to the enclosing fold, not to a
+                    // fold that starts on this line; fall back to the deepest containing fold.
+                    fold = folds.getDeepestFoldContaining(rsta.getCaretPosition());
+                }
+                if (fold == null) {
+                    throw new IllegalArgumentException("No foldable region at line " + (line + 1));
+                }
+                fold.toggleCollapsedState();
+                break;
+            }
+            case "unfold_all": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof org.fife.ui.rsyntaxtextarea.RSyntaxTextArea)) {
+                    throw new IllegalArgumentException("Selected tab has no code folding support");
+                }
+                org.fife.ui.rsyntaxtextarea.RSyntaxTextArea rsta =
+                        (org.fife.ui.rsyntaxtextarea.RSyntaxTextArea) area;
+                unfoldAll(rsta);
+                break;
+            }
+            case "fold_all": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof org.fife.ui.rsyntaxtextarea.RSyntaxTextArea)) {
+                    throw new IllegalArgumentException("Selected tab has no code folding support");
+                }
+                org.fife.ui.rsyntaxtextarea.RSyntaxTextArea rsta =
+                        (org.fife.ui.rsyntaxtextarea.RSyntaxTextArea) area;
+                foldAll(rsta);
+                break;
+            }
+            case "undo": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof org.fife.ui.rtextarea.RTextArea)) {
+                    throw new IllegalArgumentException("Selected tab does not support undo");
+                }
+                org.fife.ui.rtextarea.RTextArea rtext = (org.fife.ui.rtextarea.RTextArea) area;
+                if (!rtext.canUndo()) {
+                    throw new IllegalArgumentException("Nothing to undo");
+                }
+                rtext.undoLastAction();
+                break;
+            }
+            case "redo": {
+                AbstractCodeArea area = requireCurrentCodeArea();
+                if (!(area instanceof org.fife.ui.rtextarea.RTextArea)) {
+                    throw new IllegalArgumentException("Selected tab does not support redo");
+                }
+                org.fife.ui.rtextarea.RTextArea rtext = (org.fife.ui.rtextarea.RTextArea) area;
+                if (!rtext.canRedo()) {
+                    throw new IllegalArgumentException("Nothing to redo");
+                }
+                rtext.redoLastAction();
+                break;
+            }
             case "reset_layout":
                 mainWindow.getDocking().resetLayout();
                 break;
@@ -193,7 +288,9 @@ public class GuiRoutes {
                         + ". Supported actions: open_class, select_tab, close_tab, show_smali, show_java, "
                         + "set_editor_mode, toggle_split_view, select_tree_node, select_method, select_field, "
                         + "goto_location, set_selection, search, expand_tree, collapse_tree, hide_tab, "
-                        + "preview_tab, open_in_background, scroll_to_offset, select_method_under_caret, reset_layout");
+                        + "preview_tab, open_in_background, scroll_to_offset, select_method_under_caret, reset_layout, "
+                        + "expand_all_tree, collapse_all_tree, select_tree_row, locate_class_in_tree, "
+                        + "fold_at_caret, fold_all, unfold_all, undo, redo");
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -234,7 +331,9 @@ public class GuiRoutes {
                 "toggle_split_view", "select_tree_node",
                 "select_method", "select_field", "goto_location", "set_selection", "search",
                 "expand_tree", "collapse_tree", "hide_tab", "preview_tab", "open_in_background",
-                "scroll_to_offset", "select_method_under_caret", "reset_layout"));
+                "scroll_to_offset", "select_method_under_caret", "reset_layout",
+                "expand_all_tree", "collapse_all_tree", "select_tree_row", "locate_class_in_tree",
+                "fold_at_caret", "fold_all", "unfold_all", "undo", "redo"));
         return state;
     }
 
@@ -534,6 +633,74 @@ public class GuiRoutes {
             throw new IllegalArgumentException("The selected tab does not contain a class code editor");
         }
         ((ClassCodeContentPanel) panel).setSplitView(enabled);
+    }
+
+    /**
+     * Expand the tree breadth-first over the rows that exist as expansion proceeds.
+     *
+     * <p>{@code JTree.expandRow(0)} expands only the root, which is what this action used to do
+     * and why a caller saw "3 expanded nodes" before and after. Classes are {@link JLoadableNode}
+     * and only gain members after decompilation, so each path is passed through
+     * {@code fireTreeWillExpand} first — that is what schedules the lazy load, exactly like
+     * clicking a node's expander in the UI. Newly created rows are appended to the walk, so the
+     * expansion reaches members as they materialize. {@code max_nodes} bounds the walk because a
+     * real APK can hold tens of thousands of nodes and each class load is a decompile.
+     */
+    private void expandAllTreeNodes(int maxNodes) {
+        JTree tree = mainWindow.getTree();
+        int limit = Math.max(1, maxNodes);
+        int expanded = 0;
+        for (int row = 0; row < tree.getRowCount() && expanded < limit; row++) {
+            TreePath path = tree.getPathForRow(row);
+            if (path == null) {
+                continue;
+            }
+            Object node = path.getLastPathComponent();
+            if (node instanceof jadx.gui.treemodel.JLoadableNode) {
+                try {
+                    tree.fireTreeWillExpand(path);
+                } catch (javax.swing.tree.ExpandVetoException e) {
+                    // A listener declined to expand; keep walking the rest of the tree.
+                    continue;
+                }
+            }
+            tree.expandPath(path);
+            expanded++;
+        }
+    }
+
+    private static void unfoldAll(org.fife.ui.rsyntaxtextarea.RSyntaxTextArea area) {
+        org.fife.ui.rsyntaxtextarea.folding.FoldManager folds = area.getFoldManager();
+        if (folds == null) {
+            throw new IllegalArgumentException("Code folding is disabled in this editor");
+        }
+        for (int line = 0; line < area.getLineCount(); line++) {
+            org.fife.ui.rsyntaxtextarea.folding.Fold fold = folds.getFoldForLine(line);
+            if (fold != null) {
+                setFoldCollapsed(fold, false);
+            }
+        }
+    }
+
+    private static void foldAll(org.fife.ui.rsyntaxtextarea.RSyntaxTextArea area) {
+        org.fife.ui.rsyntaxtextarea.folding.FoldManager folds = area.getFoldManager();
+        if (folds == null) {
+            throw new IllegalArgumentException("Code folding is disabled in this editor");
+        }
+        for (int line = 0; line < area.getLineCount(); line++) {
+            org.fife.ui.rsyntaxtextarea.folding.Fold fold = folds.getFoldForLine(line);
+            if (fold != null && fold.getHasChildFolds()) {
+                // Collapsing the outermost fold hides its children; collapsing leaves here would
+                // produce one visible line per nested fold instead of one per top-level body.
+                setFoldCollapsed(fold, true);
+            }
+        }
+    }
+
+    private static void setFoldCollapsed(org.fife.ui.rsyntaxtextarea.folding.Fold fold, boolean collapsed) {
+        if (fold.isCollapsed() != collapsed && !fold.isOnSingleLine()) {
+            fold.setCollapsed(collapsed);
+        }
     }
 
     private static <T> T runOnEdt(Callable<T> callable) throws Exception {

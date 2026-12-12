@@ -348,8 +348,102 @@ AI 照做必然报错。→ 整篇重写为实测可用的流程，并把「哪�
 
 ### D. 仍未闭环（诚实记录）
 
-1. **GUI 未复用无头 129 命令**：GUI 仍是自研 handler 集合。AI 若要大批量扫描，仍应转无头模式。
-2. **`.jadx` 项目持久化未做**：重命名/注释进程内有效，重启丢失。
-3. **4 个端点仍返回纯文本**：`methods-of-class`/`fields-of-class`/`smali-of-class`/`search-method`。
-4. **文件选择类对话框**（Open/Save/Export as UI）仍需人点；自动化端点要求显式路径。
-5. **陈旧磁盘代码缓存**：重命名后重启可能回放旧名（缓存键不含 rename 数据），需手动清 `~/.cache/jadx/projects/<proj>-<hash>/`。
+1. **`.jadx` 项目持久化未做**：重命名/注释进程内有效，重启丢失（保存工程后可持久）。
+2. **4 个端点仍返回纯文本**：`methods-of-class`/`fields-of-class`/`smali-of-class`/`search-method`
+   （为兼容老客户端保留；结构化数据改走 `/execute`）。
+3. **文件选择类对话框**仍需人点；自动化端点要求显式路径（`/widget/action` 能操作 picker 控件，
+   但文件列表不是稳定路径树）。
+
+---
+
+## 十一、第六轮：GUI 内复用命令层 + 控件级全 UI 控制（2026-12-12）
+
+**目标**：让 AI 不只是"用语义动作导航"，而是能像人一样**看到并操作任意窗口/控件**，且无需为扫描另起无头进程。
+
+### A. 结论
+
+| 问 | 第五轮（2026-12-05） | 本轮（2026-12-12） |
+|---|---|---|
+| GUI 能力项 | 62 | **68** |
+| 语义动作 | 21 | **30** |
+| MCP 桥工具 | 75 | **82**（含 34 个 `gui_*`） |
+| GUI 能否跑 129 条分析命令 | 否（须转无头） | **能**：`GET /commands` + `POST /execute`（作用于活动 decompiler） |
+| 能否枚举所有窗口/控件 | 否 | **能**：`GET /windows`、`GET /widgets`（`content`/`menubar`/`popup` 命名子树） |
+| 能否点击/输入/按键任意控件 | 否 | **能**：`POST /widget/action`（click/type/key/focus/select_tab/select_row/dismiss/show_window） |
+| 能否截图未显示/模态对话框 | 否 | **能**：`GET /window-screenshot?window=dialog:Title`（先按首选尺寸布局再绘制） |
+| 能否看到后台任务进度 | 否 | **能**：`/status.background_job`（busy/label/percent/cancelable） |
+| 能否折叠/展开代码、撤销重做 | 否 | **能**：`fold_at_caret`/`fold_all`/`unfold_all`/`undo`/`redo` |
+| 冒烟回归 | 26/26 手工 | **`gui-automation-smoke.py` 40/40**（第七轮扩到 48/48） |
+
+### B. 本轮修复的缺陷
+
+| # | 缺陷 | 原因 | 修复 |
+|---|---|---|---|
+| 1 | `/execute` 对所有 CLI 命令返回 "No serializer found" | 命令结果是 CLI 的 POJO（只有字段、无 getter），Jackson 拒绝序列化 | 用 Gson 序列化再转 Jackson 对象树（与无头传输同一序列化器） |
+| 2 | GUI 分发包不含 `jadx-ai-cli`，`/execute` 必 `NoClassDefFoundError` | `jadx-ai-gui` 用 `compileOnly` 依赖命令层，运行时要由 GUI 携带 | `jadx-gui` 增加 `runtimeOnly(project(":jadx-ai-cli"))` |
+| 3 | `/widget/action` 路径 `content.0…` 解析失败 | `findByPath` 把 `content` 段仅认作 Window 的子节点 | 已在该子树内时 `content` 视为 no-op |
+| 4 | `type` 拒绝空 `text`，无法清空输入框 | 用了 `requiredText` | 改 `optionalText`：`text:"" + clear:true` 清空 |
+| 5 | 未显示窗口截图只有 1×1 | rootPane 从未 validate | `ensureWindowLayout()` 按首选尺寸布局后再 paint |
+| 6 | 未显示窗口不在 `/windows` 列表中 | `windows()` 过滤了 `!isDisplayable()` | 保留所有已构造窗口 |
+| 7 | 按标签搜不到 "Smali"/"代码" 等 | `displayName` 忽略 JTabbedPane 的 tab 标题 | tab 标题、accessible name 参与命名 |
+| 8 | 代码编辑器的右键菜单（Frida/Xposed/重命名/图）不可达 | 文本组件是叶子，未走 popup 子树 | 叶子也收集 `popup` 子树（空菜单跳过） |
+| 9 | 点击 JMenu 抛 NPE | 未显示的 JMenu 无菜单选择路径，`doClick` 抛 NPE | 走 `setSelected(true)+popup.setVisible(true)`，即"打开子菜单" |
+| 10 | 重命名经 `/execute` 不同步 GUI | 直接改 decompiler，Tab/树仍是旧名 | `/execute` 捕获 `rename` 走 `MainWindow.startRename`（GUI 事件管线），实测 Tab 立即变 |
+
+### C. 实测证据（Xvfb + 完整 JDK 21 + 真 JADX GUI）
+
+- 68 能力项声明路径与已注册路由一一对应（`everyCapabilityPathIsARegisteredRoute` 测试）。
+- `/execute` 实测：`decompile` 返回源码、`info` 返回统计、`manifest-audit` 返回导出组件、未知命令显式 `ok:false`。
+- `/execute` rename 实测：`MainActivity → PatchedActivity`，随后 `/gui/state.selected_tab_node` 立即变成
+  `...PatchedActivity`，再改回也同步。
+- `/widget/action type` 实测：把 "zzz" 写进项目树过滤框，读回字段文本确为 "zzz"（真写，不是假成功）。
+- `/window-screenshot` 实测：主窗口 800×562 PNG；未显示的 `Utils Frame` 对话框 600×395 PNG。
+- 控件树实测：245→299 个组件，含菜单（文件/视图/导航/工具）、Tab（代码/Smali/字节码/Simple/Fallback）、
+  编辑器右键菜单（复制/全选/折叠/自动换行/查找用例/跳转/注释/重命名/Frida/Xposed/… 全部有路径）。
+- MCP 桥实测：82 工具，`gui_execute_command`/`gui_list_analysis_commands`/`gui_windows`/`gui_widgets`/
+  `gui_widget_action`/`gui_window_screenshot`/`gui_background_job` 逐个 `list_tools` 可见并真实调用成功。
+- 单元测试：`jadx-ai-gui` 40 项全绿（含新增 `GuiWidgetRoutesContractTest` 6 项）。
+
+### D. 说明与遗留
+
+- 控件路径是**运行期快照**：组件集合会随 Tab 打开/面板切换变化，调用方应以同一次 `/widgets` 返回的路径为准。
+- `/execute` 的 rename 走 GUI 事件；其余 mutation（comment/reload）执行后刷新树与注释。若项目未保存，
+  改名仍只活在进程内（`.jadx` 持久化仍是独立缺口）。
+- 本机 JDK 21 原为 headless 包（无 `libawt_xawt.so`），验证时改用完整 Temurin 21；生产环境需带 headful 的 JDK。
+
+---
+
+## 十二、第七轮：把「最后必须人点」的环节也纳入 API（2026-12-13）
+
+**目标**：第六轮之后，AI 已能枚举/点击/输入任意控件，但**模态文件选择器**与**失败弹框**仍必须人来处理；
+本轮把这两类阻塞点也做成 API 可控，并实测复现的缺陷当场修复。
+
+### A. 本轮修复的真实缺陷
+
+| # | 缺陷（实机复现） | 后果 | 修复 |
+|---|---|---|---|
+| 1 | `expand_all_tree` 用 `JTree.expandRow(0)`，只展开根 | 实测展开节点数 3→3，"全部展开"是假动作 | 改为按行广度优先、对 `JLoadableNode` 先 `fireTreeWillExpand` 触发懒加载，`max_nodes` 限幅；实测 0→14 |
+| 2 | 窗口地址内嵌标题，JADX 异步改标题后失效 | `/windows` 读到 `dialog:查找`，下一调用变 `查找: MainActivity` → `Unknown window target` | 地址首次枚举即固定（`WeakHashMap`），并兼容标题前缀；实测截图/交互不再 404 |
+| 3 | 同标题的两个对话框地址相同，只有一个可用 | 两个 `dialog:查找: MainActivity`，第二个不可达 | 追加 `#2`/`#3` 后缀；实测两个都各自可截图、可关闭 |
+| 4 | JFileChooser 的"文件名"输入框不是 `JTextComponent` | `widget/action type` 写入无效，读回仍为空 | `typeInto` 找到其包裹的 `JTextField` 后键盘派发；实测写回 104 字符 |
+| 5 | 菜单动作弹出的模态选择器只能人点 | 无法通过 API 完成 File→Open / Save As / Export | 新增 `POST /dialog/action {"action":"select_file","window":...,"path":...}`，并 `approveSelection`；实测真走 `action/run OPEN` 后选择器被接管、请求正常返回、项目切换 |
+| 6 | 未保存工程策略为 ASK 时，Open/New 弹 YES/NO/CANCEL | 请求挂起且无人可点 | `POST /dialog/action {"action":"save_option","value":"NEVER"}` 前置设置（等同弹窗里的"记住"） |
+| 7 | 导航失败（如样本无 Application）弹模态错误框 | `menu/action application` 的 HTTP 请求永久挂起（EDT 靠嵌套事件循环存活） | 主窗口新增 `automationMode`：失败改为抛 `IllegalArgumentException` → 端点返回 400。实测 `application` 由挂起变为 `400 Application not found` |
+| 8 | 已完成的选择器残留，阻塞下一次 Open | 多次选择器测试后出现 `打开文件#2/#3` | `POST /dialog/action {"action":"close_all_file_choosers"}`，并在 EDT 之外 dispose（避免原生销毁卡 EDT） |
+
+### B. 实测覆盖（Xvfb + 真 GUI，2026-12-13）
+
+- 冒烟脚本扩到 **48/48**：新增 `dialog.save_option`、`dialog.file_chooser opens`、`dialog.select_file`、
+  `dialog.file_chooser closed`，以及 `expand_all_tree recurses`、对话框枚举/截图/关闭。
+- 额外逐项实调通过：主题（FlatDarcula/FlatLight）、编辑器主题、字号、行号、预览 Tab、包名扁平化、
+  Tab pin/unpin、搜索栏、光标下单词、Frida/Xposed 片段、调用图/控制流图/继承图（均枚举、截图、关闭）、
+  跳主 Activity/Manifest、`Application` 缺失时 400、面板显隐与重置、历史前进/后退、断点增删查、
+  跳声明、用例弹窗、编辑器右键菜单（含点击"重命名"）。
+- `api-consistency-check.py`（Python 3.13）：两模式共有类 0 differ，GUI 冒烟 48/48。
+
+### C. 说明
+
+- 选择器/错误框一类的模态窗口仍会**阻塞触发它的那一个 HTTP 请求**（Swing 模态会开嵌套事件循环；
+  服务器在嵌套循环里继续响应其它请求）。客户端应始终给这类调用设超时，或直接用 `select_file` /
+  `save_option` 预先安排。
+- `automation_mode` 在 `GET /status` 可见；仅改"失败时抛异常"，正常路径仍弹窗（供人使用）。

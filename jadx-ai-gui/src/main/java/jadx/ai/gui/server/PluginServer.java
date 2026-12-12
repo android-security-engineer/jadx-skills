@@ -165,6 +165,8 @@ public class PluginServer implements HealthServer {
         XrefsRoutes xrefsRoutes = new XrefsRoutes(mainWindow);
         GuiRoutes guiRoutes = new GuiRoutes(mainWindow);
         GuiAutomationRoutes automation = new GuiAutomationRoutes(mainWindow);
+        GuiWidgetRoutes widgets = new GuiWidgetRoutes(mainWindow);
+        GuiExecuteRoutes execute = new GuiExecuteRoutes(mainWindow);
 
         // --- General & Health ---
         app.get("/health", generalRoutes::handleHealth);
@@ -175,6 +177,16 @@ public class PluginServer implements HealthServer {
         // --- Semantic GUI bridge ---
         app.get("/gui/state", guiRoutes::handleState);
         app.post("/gui/action", guiRoutes::handleAction);
+
+        // --- Headless command layer, served from the live GUI decompiler ---
+        app.get("/commands", execute::handleCommands);
+        app.post("/execute", execute::handleExecute);
+
+        // --- Widget-level control of every window/component ---
+        app.get("/windows", widgets::handleWindows);
+        app.get("/widgets", widgets::handleWidgets);
+        app.post("/widget/action", widgets::handleWidgetAction);
+        app.get("/window-screenshot", widgets::handleWindowScreenshot);
 
         // --- Project / input / status / screenshot / logs / settings ---
         app.get("/project", automation::handleProjectInfo);

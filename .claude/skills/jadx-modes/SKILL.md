@@ -16,7 +16,8 @@ anything; the two answer different questions and have different prerequisites.
 | Sessions | One project per GUI process | Many APKs, isolated by `sessionId` |
 | Can it change the UI? | **Yes, fully** — semantic actions plus project/settings/panels/dialogs/menus/graphs/comments/mappings/debugger | No UI exists |
 | Scale | Fine for reading, poor for sweeping an app | Built for it: 129 commands, ~100 of them scanners |
-| Capability discovery | `GET /capabilities` → `mode: "gui"`, 62 entries each with `path`+`method`, plus 21 `gui_actions` | `GET /capabilities` → `mode: "headless"`, 9 `system_commands` + 129 `commands` |
+| Capability discovery | `GET /capabilities` → `mode: "gui"`, 68 entries each with `path`+`method`, plus 30 `gui_actions` | `GET /capabilities` → `mode: "headless"`, 9 `system_commands` + 129 `commands` |
+| Analysis commands | **In-GUI now**: `GET /commands` + `POST /execute` run all 129 against the live decompiler | 129 commands via CLI/MCP/HTTP |
 
 **The rule:** use headless for anything you would loop over or run unattended; use GUI mode when
 the result has to be *seen* — a person is watching, or you need the editor state (current caret,
@@ -55,12 +56,97 @@ curl -s -X POST http://127.0.0.1:8650/gui/action -H 'Content-Type: application/j
   -d '{"action":"set_editor_mode","mode":"smali","class_name":"com.example.MainActivity"}'
 ```
 
-The 21 accepted actions are `open_class`, `select_tab`, `close_tab`, `select_tree_node`,
+The 30 accepted actions are `open_class`, `select_tab`, `close_tab`, `select_tree_node`,
 `select_method`, `select_field`, `show_java`, `show_smali`, `set_editor_mode`,
 `toggle_split_view`, `goto_location`, `set_selection`, `search`, `expand_tree`, `collapse_tree`,
 `hide_tab`, `preview_tab`, `open_in_background`, `scroll_to_offset`, `select_method_under_caret`,
-`reset_layout`.
+`reset_layout`, `expand_all_tree`, `collapse_all_tree`, `select_tree_row`, `locate_class_in_tree`,
+`fold_at_caret`, `fold_all`, `unfold_all`, `undo`, `redo`.
 Each action's answer carries the fresh state, so you never need a second round-trip to confirm.
+
+### Run analysis commands inside the GUI (no second process)
+
+The GUI now serves the same 129-command analysis layer the headless server uses, against its
+**live decompiler** — so you can scan without reloading the APK elsewhere:
+
+```bash
+curl -s http://127.0.0.1:8650/commands                       # list command names
+curl -s -X POST http://127.0.0.1:8650/execute -H 'Content-Type: application/json' \
+  -d '{"command":"decompile","args":{"class":"com.example.MainActivity"}}'
+curl -s -X POST http://127.0.0.1:8650/execute -H 'Content-Type: application/json' \
+  -d '{"command":"manifest-audit","args":{}}'
+```
+
+`/execute` returns the same envelope shape as headless (`ok`/`data`/`error`/`duration_ms`),
+marked `mode:"gui"`. Rename goes through the GUI's event pipeline, so open tabs and the tree
+update; `comment`/`reload` refresh the tree afterwards. Commands that write files still need
+explicit `path` args (no file-picker dialogs).
+
+### Control every window and widget (the generic escape hatch)
+
+Semantic actions cover what a person *describes*. For anything else — a plugin menu item with
+no dedicated endpoint, a dialog opened by a side effect, a result table row — enumerate the
+live Swing tree and act by path:
+
+```bash
+B=http://127.0.0.1:8650
+curl -s $B/windows                        # every window: path "main", "dialog:Find Usage", ...
+curl -s "$B/widgets?window=main&query=smali&names_only=true"   # find a control by label
+curl -s "$B/widgets?window=dialog:Find%20Usage"               # full component tree of a dialog
+# Click a menu item / toggle a check box by path
+curl -s -X POST $B/widget/action -H 'Content-Type: application/json' \
+  -d '{"action":"click","path":"menubar.2.1"}'
+# Type into a field and submit
+curl -s -X POST $B/widget/action -H 'Content-Type: application/json' \
+  -d '{"action":"type","path":"content.0.1","text":"onCreate","clear":true,"submit":true}'
+# Press a chord on a component
+curl -s -X POST $B/widget/action -H 'Content-Type: application/json' \
+  -d '{"action":"key","path":"content.0.2","key":"F","ctrl":true}'
+# See any window, including a modal dialog that blocks the UI
+curl -s "$B/window-screenshot?window=dialog:Find%20Usage&max_width=1200" -o dialog.png
+```
+
+Paths start at the window and have named subtrees: `content` (the layered pane),
+`menubar` (the JMenuBar) and `popup` (a component's context menu). Numeric segments are child
+indices, so `menubar.2.1` is item 1 of menu 2. Widget actions are `click`, `type`, `key`,
+`focus`, `select_tab`, `select_row`, `dismiss`, `show_window`. Each answer carries `ok`.
+
+Window addresses are **pinned on first enumeration**: a JADX dialog retitles asynchronously
+(the usage dialog is `dialog:查找` when it opens and `dialog:查找: MainActivity` a moment later),
+so the address a client read from `/windows` stays valid even after the title changes.
+Same-titled dialogs get `#2`, `#3` … suffixes so every open window is independently addressable.
+
+### Drive modal file choosers (the last human-only step)
+
+`POST /action/run {"id":"OPEN"}` fires the real File→Open menu item, which waits on a modal
+`JFileChooser`. Previously only a person could finish it. Now the API can take it over:
+
+```bash
+# 1. Decide the unsaved-project policy first; otherwise Open/New show a YES/NO/CANCEL prompt.
+curl -s -X POST $B/dialog/action -H 'Content-Type: application/json' \
+  -d '{"action":"save_option","value":"NEVER"}'        # ASK | NEVER | ALWAYS
+# 2. Fire the menu action (it blocks in its HTTP request until the chooser resolves — fire it
+#    from a thread, or use /project/action open instead when you don't need the real menu path).
+curl -s -X POST $B/action/run -H 'Content-Type: application/json' -d '{"id":"OPEN"}' &
+# 3. Find the chooser dialog, set its file, approve it — this returns the waiting request.
+curl -s $B/windows | grep -o 'dialog:[^"]*'
+curl -s -X POST $B/dialog/action -H 'Content-Type: application/json' \
+  -d '{"action":"select_file","window":"dialog:打开文件","path":"/abs/app.apk"}'
+# 4. Clean up any chooser left visible by a finished action.
+curl -s -X POST $B/dialog/action -H 'Content-Type: application/json' -d '{"action":"close_all_file_choosers"}'
+```
+
+`GET /widgets?window=dialog:…` also exposes the chooser's `chooser_selected_file`,
+`chooser_current_dir`, `chooser_dialog_type`, and the file-name entry (a wrapped, non-`JTextComponent`
+field) is `type`-able by path. Clicking a `JFileChooser` root approves the current selection.
+
+Consequence worth knowing: a menu action that opens a modal dialog keeps **its own HTTP request**
+open until the dialog closes (the EDT itself keeps serving via Swing's nested event loop). Always
+either resolve the dialog (`select_file`, `widget/action dismiss`, `panel/action`) or run the call
+with a timeout; otherwise the client looks hung even though the server is alive.
+
+`GET /status` now includes `background_job` (`busy`, `label`, `percent`, `cancelable`) — the
+only way to tell "still loading at 40%" from "load finished" while polling `loaded`.
 
 ### Full GUI automation (everything a person can do)
 
@@ -111,25 +197,29 @@ Notes that cost time to rediscover:
 - `all-classes` includes inner classes (`R.color`, `R.layout`, …); the headless default
   `list -t classes` does not. Use `withInners: true` headlessly for parity.
 
-The MCP adapter for this mode is the Python bridge in `jadx-mcp-server/` (75 tools, port 8650) —
-including 27 `gui_*` tools (`gui_project_action`, `gui_screenshot_base64`, `gui_panel_action`,
-`gui_code_comment`, `gui_open_graph`, `gui_code_action`, `gui_breakpoint_action`, `gui_menu_action`, …)
+The MCP adapter for this mode is the Python bridge in `jadx-mcp-server/` (82 tools, port 8650) —
+including 34 `gui_*` tools (`gui_project_action`, `gui_screenshot_base64`, `gui_panel_action`,
+`gui_code_comment`, `gui_open_graph`, `gui_code_action`, `gui_breakpoint_action`, `gui_menu_action`,
+`gui_execute_command`, `gui_widgets`, `gui_widget_action`, `gui_window_screenshot`, …)
 that wrap the full automation surface above. It **requires a running GUI**; with none it fails at
 health check.
 
-**Limits of GUI automation** (re-verified 2026-12-05; the earlier gaps are now closed):
+**Limits of GUI automation** (re-verified 2026-12-12; the earlier gaps are now closed):
 
 - ~~Cannot load an APK~~ → `POST /project/action {"action":"open","path":...}` works.
 - ~~Panels cannot be opened/closed~~ → `POST /panel/action` drives tree/editors/quick_tabs/log/debugger.
-- ~~No screenshot~~ → `GET /screenshot` returns a PNG of the main window.
+- ~~No screenshot~~ → `GET /screenshot` returns a PNG of the main window; `GET /window-screenshot` does any window.
 - ~~Reading `/debug/*` pops the Debugger panel~~ → fixed: the read path no longer initializes the panel.
+- ~~GUI cannot run the 129 analysis commands~~ → `GET /commands` + `POST /execute` now run them in-GUI.
+- ~~Widgets unreachable~~ → `GET /widgets` + `POST /widget/action` click/type/key any component by path.
 - `methods-of-class`, `fields-of-class`, `smali-of-class`, `search-method` still return **plain text**,
-  not JSON.
+  not JSON (kept for client compatibility; use `/execute` for structured equivalents).
 - File-picker dialogs (Open/Save/Export *as UI*) remain human-only; the automation endpoints take an
-  explicit path instead.
-- Renames apply to the live GUI in-process but are **lost on restart** (no `.jadx` persistence), and
-  a stale disk code cache can echo an old name back — clear `~/.cache/jadx/projects/<proj>-<hash>/`
-  when a name looks wrong after restart.
+  explicit path instead. (`/widget/action` can operate the picker's controls, but its file list is
+  the OS dialog's, not a stable path tree.)
+- Renames apply to the live GUI in-process but are **lost on restart** (no `.jadx` persistence unless
+  the project is saved), and a stale disk code cache can echo an old name back — clear
+  `~/.cache/jadx/projects/<proj>-<hash>/` when a name looks wrong after restart.
 
 ## Headless mode
 

@@ -258,6 +258,8 @@ public class MainWindow extends JFrame implements IMainWindow {
 	private volatile boolean loaded;
 	private boolean settingsOpen = false;
 	private boolean showUndisplayedCharsDialog;
+	/** Set by the jadx-ai-gui plugin: failures throw instead of blocking on a modal error box. */
+	private volatile boolean automationMode;
 
 	private final ShortcutsController shortcutsController;
 	private JadxMenuBar menuBar;
@@ -1149,10 +1151,7 @@ public class MainWindow extends JFrame implements IMainWindow {
 				EnumSet.of(AppAttribute.MAIN_ACTIVITY),
 				getWrapper().getArgs().getSecurity());
 		if (!parser.isManifestFound()) {
-			JOptionPane.showMessageDialog(MainWindow.this,
-					NLS.str("error_dialog.not_found", "AndroidManifest.xml"),
-					NLS.str("error_dialog.title"),
-					JOptionPane.ERROR_MESSAGE);
+			reportNavigationFailure("AndroidManifest.xml");
 			return;
 		}
 		try {
@@ -1167,10 +1166,7 @@ public class MainWindow extends JFrame implements IMainWindow {
 			tabsController.codeJump(getCacheObject().getNodeCache().makeFrom(mainActivityClass));
 		} catch (Exception e) {
 			LOG.error("Main activity not found", e);
-			JOptionPane.showMessageDialog(MainWindow.this,
-					NLS.str("error_dialog.not_found", "Main Activity"),
-					NLS.str("error_dialog.title"),
-					JOptionPane.ERROR_MESSAGE);
+			reportNavigationFailure("Main Activity");
 		}
 	}
 
@@ -1180,10 +1176,7 @@ public class MainWindow extends JFrame implements IMainWindow {
 				EnumSet.of(AppAttribute.APPLICATION),
 				getWrapper().getArgs().getSecurity());
 		if (!parser.isManifestFound()) {
-			JOptionPane.showMessageDialog(MainWindow.this,
-					NLS.str("error_dialog.not_found", "AndroidManifest.xml"),
-					NLS.str("error_dialog.title"),
-					JOptionPane.ERROR_MESSAGE);
+			reportNavigationFailure("AndroidManifest.xml");
 			return;
 		}
 		try {
@@ -1198,25 +1191,49 @@ public class MainWindow extends JFrame implements IMainWindow {
 			tabsController.codeJump(getCacheObject().getNodeCache().makeFrom(applicationClass));
 		} catch (Exception e) {
 			LOG.error("Application not found", e);
-			JOptionPane.showMessageDialog(MainWindow.this,
-					NLS.str("error_dialog.not_found", "Application"),
-					NLS.str("error_dialog.title"),
-					JOptionPane.ERROR_MESSAGE);
+			reportNavigationFailure("Application");
 		}
 	}
 
 	public void goToAndroidManifest() {
 		ResourceFile androidManifest = AndroidManifestParser.getAndroidManifest(getWrapper().getResources());
 		if (androidManifest == null) {
-			JOptionPane.showMessageDialog(MainWindow.this,
-					NLS.str("error_dialog.not_found", "AndroidManifest.xml"),
-					NLS.str("error_dialog.title"),
-					JOptionPane.ERROR_MESSAGE);
+			reportNavigationFailure("AndroidManifest.xml");
 			return;
 		}
 
 		JResource res = new JResource(androidManifest, androidManifest.getDeobfName(), JResource.JResType.FILE);
 		tabsController.codeJump(res);
+	}
+
+	/**
+	 * A navigation target that does not exist: show the usual error box to a person, but throw
+	 * instead when the call came from an automation endpoint. A modal box blocks the HTTP request
+	 * that triggered it (JADX's nested event loop keeps the server alive, so the client looks
+	 * hung), which is exactly the "AI cannot get past a dialog" defect the widget layer fixes for
+	 * file choosers.
+	 */
+	private void reportNavigationFailure(String what) {
+		if (automationMode) {
+			throw new IllegalArgumentException(what + " not found");
+		}
+		JOptionPane.showMessageDialog(MainWindow.this,
+				NLS.str("error_dialog.not_found", what),
+				NLS.str("error_dialog.title"),
+				JOptionPane.ERROR_MESSAGE);
+	}
+
+	/**
+	 * Whether the GUI is being driven by an automation client (the jadx-ai-gui HTTP plugin). In
+	 * this mode menus and dialogs still open, but failures that would show a modal message box
+	 * throw an exception instead, so the calling request gets an answer rather than hanging.
+	 */
+	public void setAutomationMode(boolean automationMode) {
+		this.automationMode = automationMode;
+	}
+
+	public boolean isAutomationMode() {
+		return automationMode;
 	}
 
 	private void initMenuAndToolbar() {
@@ -1709,7 +1726,7 @@ public class MainWindow extends JFrame implements IMainWindow {
 	 * Fire the menu/toolbar action registered for {@code actionModel}, exactly as if the user
 	 * clicked its menu entry or pressed its shortcut.
 	 *
-	 * <p>Actions that open a file-chooser dialog will still open one; the automation API prefers
+	 * Actions that open a file-chooser dialog will still open one; the automation API prefers
 	 * explicit-path endpoints for those. Returns {@code false} if no action is bound to the model.
 	 */
 	public boolean runActionModel(@Nullable ActionModel actionModel) {
@@ -1916,6 +1933,16 @@ public class MainWindow extends JFrame implements IMainWindow {
 		return loaded;
 	}
 
+	/**
+	 * The background-job progress bar, or {@code null} before the window layout is built.
+	 *
+	 * Long-running loads and exports report their state only here; an automation client that
+	 * wants to know "is the APK still loading, and how far along" has no other source.
+	 */
+	public @Nullable ProgressPanel getProgressPanel() {
+		return progressPane;
+	}
+
 	public void addTreeUpdateListener(Consumer<JRoot> listener) {
 		treeUpdateListener.add(listener);
 	}
@@ -1971,7 +1998,7 @@ public class MainWindow extends JFrame implements IMainWindow {
 	/**
 	 * The live debugger panel, or {@code null} when no debug session has initialized one.
 	 *
-	 * <p>Reading this must not have UI side effects: the previous implementation called
+	 * Reading this must not have UI side effects: the previous implementation called
 	 * {@link #initDebuggerPanel()}, so a read-only API call (e.g. "is a debugger attached?")
 	 * created the panel and re-docked it, pushing the editors out of the way. Callers that
 	 * genuinely want to show the panel use {@link #showDebuggerPanel()}.

@@ -16,6 +16,11 @@ dependencies {
 	implementation(project(":jadx-cli"))
 	implementation(project(":jadx-plugins-tools"))
 	implementation(project(":jadx-commons:jadx-app-commons"))
+	// The jadx-ai-gui plugin's /execute endpoint dispatches through jadx-ai-cli's
+	// CommandDispatch against the GUI's live decompiler. The plugin compiles against it, so the
+	// GUI distribution must ship it (and its static-analysis engine + picocli args parsing) at
+	// runtime; without this every /execute call fails with NoClassDefFoundError.
+	runtimeOnly(project(":jadx-ai-cli"))
 
 	// import mappings
 	implementation(project(":jadx-plugins:jadx-rename-mappings"))

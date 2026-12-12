@@ -223,9 +223,24 @@ async def export_class(class_name: str, path: str, format: str = "java") -> dict
     )
 
 
-async def dialog_action(action: str) -> dict:
-    """Open a built-in dialog: open_settings, adb, quark, about."""
-    return await post_json_to_jadx("dialog/action", {"action": action})
+async def dialog_action(action: str, path: str = "", window: str = "", value: str = "",
+                        approve: bool = True) -> dict:
+    """Open a built-in dialog, or drive a modal one.
+
+    ``action``: open_settings, adb, quark, about, save_option (``value``: ASK|NEVER|ALWAYS),
+    select_file (``window`` + ``path``: take over a JFileChooser and approve it),
+    close_all_file_choosers.
+    """
+    payload = {"action": action}
+    if path:
+        payload["path"] = path
+    if window:
+        payload["window"] = window
+    if value:
+        payload["value"] = value
+    if not approve:
+        payload["approve"] = False
+    return await post_json_to_jadx("dialog/action", payload)
 
 
 async def mappings_action(action: str, path: str = "", format: str = "") -> dict:
@@ -295,3 +310,95 @@ async def search_run(query: str, classes: bool = False, methods: bool = False, f
     if package:
         payload["package"] = package
     return await post_json_to_jadx("search/run", payload, timeout=300.0)
+
+
+# --------------------------------------------------- headless analysis commands in-GUI
+
+async def list_analysis_commands() -> dict:
+    """Every analysis command this GUI can run against its live decompiler (the headless set)."""
+    return await get_from_jadx("commands", {})
+
+
+async def execute_analysis_command(command: str, args: dict = None) -> dict:
+    """Run an analysis command (from list_analysis_commands) against the loaded project.
+
+    ``args`` uses the same keys as the headless ``/execute`` API, e.g.
+    {"class": "com.example.A"} for ``decompile``, {"query": "...", "type": "class"} for ``search``.
+    """
+    payload = {"command": command}
+    if args:
+        payload["args"] = args
+    # Scanners over large APKs routinely take minutes; do not time out at the default 30 s.
+    return await post_json_to_jadx("execute", payload, timeout=600.0)
+
+
+# ------------------------------------------------------------------ window/widget control
+
+async def gui_windows() -> dict:
+    """Every live window (main frame, dialogs, graphs) with a stable address and title."""
+    return await get_from_jadx("windows", {})
+
+
+async def gui_widgets(window: str = "main", query: str = "", names_only: bool = False) -> dict:
+    """List a window's Swing components with paths (content/menubar/popup subtrees).
+
+    ``window`` is an address from :func:`gui_windows` (``main``, ``dialog:Title``).
+    ``query`` filters by label; ``names_only`` returns only path + name (smaller output).
+    """
+    params = {"window": window, "names_only": names_only}
+    if query:
+        params["query"] = query
+    return await get_from_jadx("widgets", params)
+
+
+async def gui_widget_action(action: str, path: str = "", window: str = "main",
+                            text: str = "", key: str = "", ctrl: bool = False,
+                            shift: bool = False, alt: bool = False, index: int = -1,
+                            title: str = "", clear: bool = False, submit: bool = False) -> dict:
+    """Act on a component by path.
+
+    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window.
+    ``path`` comes from gui_widgets. ``click`` accepts button/click_count via extra keys.
+    """
+    payload = {"action": action, "window": window}
+    if path:
+        payload["path"] = path
+    if text:
+        payload["text"] = text
+    if key:
+        payload["key"] = key
+        payload["ctrl"] = ctrl
+        payload["shift"] = shift
+        payload["alt"] = alt
+    if index >= 0:
+        payload["index"] = index
+    if title:
+        payload["title"] = title
+    if clear:
+        payload["clear"] = True
+    if submit:
+        payload["submit"] = True
+    return await post_json_to_jadx("widget/action", payload)
+
+
+async def gui_window_screenshot_base64(window: str = "main", max_width: int = 0,
+                                       grayscale: bool = False) -> dict:
+    """PNG of any window (including unshown/modal dialogs), base64-encoded for inline viewing."""
+    import base64
+    params = {"window": window}
+    if max_width > 0:
+        params["max_width"] = max_width
+    if grayscale:
+        params["grayscale"] = True
+    raw = await get_bytes_from_jadx("window-screenshot", params)
+    if isinstance(raw, (bytes, bytearray)):
+        return {"format": "png", "data_base64": base64.b64encode(raw).decode("ascii")}
+    return raw
+
+
+async def gui_background_job() -> dict:
+    """Whether a load/export/decompile is running and how far along it is (from /status)."""
+    status = await get_from_jadx("status", {})
+    if isinstance(status, dict):
+        return status.get("background_job", {"available": False})
+    return status
