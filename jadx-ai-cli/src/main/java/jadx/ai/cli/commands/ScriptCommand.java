@@ -44,4 +44,16 @@ public class ScriptCommand extends AbstractCommand {
 		Object result = engine.eval(scriptContent);
 		return JsonOutput.ok(result);
 	}
+
+	@Override
+	protected java.util.Map<String, Object> buildDaemonArgs() {
+		// Keys must match CommandDispatch.script()'s args.get("script")/"engine" and MCP
+		// jadx_script's optArg("script"/"engine"), else CLI→daemon loses them (ScriptNotFound).
+		java.util.Map<String, Object> args = new java.util.HashMap<>();
+		if (scriptFile != null) {
+			args.put("script", scriptFile.getAbsolutePath());
+		}
+		args.put("engine", engineName);
+		return args;
+	}
 }

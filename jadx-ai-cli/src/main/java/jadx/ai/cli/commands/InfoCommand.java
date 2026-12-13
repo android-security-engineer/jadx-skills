@@ -5,15 +5,30 @@ import picocli.CommandLine.Command;
 import jadx.ai.cli.output.JsonOutput;
 import jadx.api.JadxDecompiler;
 
+import java.io.File;
+
 @Command(name = "info", description = "Show APK/DEX file metadata and statistics")
 public class InfoCommand extends AbstractCommand {
 
 	@Override
 	protected Object execute(JadxDecompiler decompiler) throws Exception {
+		java.io.File srcFile = inputFile;
+		if (srcFile == null && decompiler != null) {
+			// Server/daemon mode: CommandDispatch constructs this command directly,
+			// so the @Parameters inputFile field is never populated. Recover the
+			// input file from the loaded decompiler instead.
+			java.util.List<File> inputs = decompiler.getArgs().getInputFiles();
+			if (inputs != null && !inputs.isEmpty()) {
+				srcFile = inputs.get(0);
+			}
+		}
+		if (srcFile == null) {
+			throw new IllegalStateException("No input file available for 'info'");
+		}
 		ApkInfo info = new ApkInfo();
-		info.fileName = inputFile.getName();
-		info.filePath = inputFile.getAbsolutePath();
-		info.fileSize = inputFile.length();
+		info.fileName = srcFile.getName();
+		info.filePath = srcFile.getAbsolutePath();
+		info.fileSize = srcFile.length();
 		info.totalClasses = decompiler.getClasses().size();
 		info.totalPackages = decompiler.getPackages().size();
 		info.totalResources = decompiler.getResources().size();

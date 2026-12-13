@@ -1,6 +1,11 @@
 package jadx.core.plugins;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -15,9 +20,10 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import jadx.api.JadxArgs;
 import jadx.api.JadxDecompiler;
 import jadx.api.plugins.JadxPlugin;
-import jadx.api.plugins.input.JadxCodeInput;
+import jadx.api.plugins.JadxPluginInfo;
 import jadx.api.plugins.loader.JadxPluginLoader;
 import jadx.api.plugins.options.JadxPluginOptions;
 import jadx.api.plugins.options.OptionDescription;
@@ -26,19 +32,19 @@ import jadx.core.plugins.versions.VerifyRequiredVersion;
 public class JadxPluginManager {
 	private static final Logger LOG = LoggerFactory.getLogger(JadxPluginManager.class);
 
-	private final JadxDecompiler decompiler;
-	private final JadxPluginsData pluginsData;
+	private final JadxArgs jadxArgs;
 	private final Set<String> disabledPlugins;
-	private final SortedSet<PluginContext> allPlugins = new TreeSet<>();
-	private final SortedSet<PluginContext> resolvedPlugins = new TreeSet<>();
+	private final JadxPluginsData pluginsData;
+	private final SortedSet<PluginRuntime> allPlugins = new TreeSet<>();
+	private final SortedSet<PluginRuntime> resolvedPlugins = new TreeSet<>();
 	private final Map<String, String> provideSuggestions = new TreeMap<>();
 
-	private final List<Consumer<PluginContext>> addPluginListeners = new ArrayList<>();
+	private final List<Consumer<PluginRuntime>> addPluginListeners = new ArrayList<>();
 
-	public JadxPluginManager(JadxDecompiler decompiler) {
-		this.decompiler = decompiler;
-		this.pluginsData = new JadxPluginsData(decompiler, this);
-		this.disabledPlugins = decompiler.getArgs().getDisabledPlugins();
+	public JadxPluginManager(JadxArgs args) {
+		this.jadxArgs = args;
+		this.disabledPlugins = args.getDisabledPlugins();
+		this.pluginsData = new JadxPluginsData(this);
 	}
 
 	/**
@@ -49,42 +55,50 @@ public class JadxPluginManager {
 	}
 
 	public void load(JadxPluginLoader pluginLoader) {
-		allPlugins.clear();
+		List<JadxPlugin> plugins = pluginLoader.load();
+
+		// allow repeated load (used in passes reload) but keep plugins added by 'register' method
+		Set<String> loadedIds = plugins.stream()
+				.map(p -> p.getPluginInfo().getPluginId())
+				.collect(Collectors.toSet());
+		allPlugins.removeIf(context -> loadedIds.contains(context.getPluginId()));
+
 		VerifyRequiredVersion verifyRequiredVersion = new VerifyRequiredVersion();
-		for (JadxPlugin plugin : pluginLoader.load()) {
+		for (JadxPlugin plugin : plugins) {
 			addPlugin(plugin, verifyRequiredVersion);
 		}
 		resolve();
 	}
 
-	public void register(JadxPlugin plugin) {
+	public @Nullable PluginRuntime register(JadxPlugin plugin) {
 		Objects.requireNonNull(plugin);
-		PluginContext addedPlugin = addPlugin(plugin, new VerifyRequiredVersion());
+		PluginRuntime addedPlugin = addPlugin(plugin, new VerifyRequiredVersion());
 		if (addedPlugin == null) {
-			LOG.debug("Can't register plugin, it was disabled: {}", plugin.getPluginInfo().getPluginId());
-			return;
+			LOG.debug("Plugin not registered: {}", plugin.getPluginInfo().getPluginId());
+			return null;
 		}
 		LOG.debug("Register plugin: {}", addedPlugin.getPluginId());
 		resolve();
+		return addedPlugin;
 	}
 
-	private @Nullable PluginContext addPlugin(JadxPlugin plugin, VerifyRequiredVersion verifyRequiredVersion) {
-		PluginContext pluginContext = new PluginContext(decompiler, pluginsData, plugin);
-		if (disabledPlugins.contains(pluginContext.getPluginId())) {
+	private @Nullable PluginRuntime addPlugin(JadxPlugin plugin, VerifyRequiredVersion verifyRequiredVersion) {
+		PluginRuntime pluginRuntime = new PluginRuntime(plugin, jadxArgs);
+		if (disabledPlugins.contains(pluginRuntime.getPluginId())) {
 			return null;
 		}
-		String requiredJadxVersion = pluginContext.getPluginInfo().getRequiredJadxVersion();
+		String requiredJadxVersion = pluginRuntime.getPluginInfo().getRequiredJadxVersion();
 		if (!verifyRequiredVersion.isCompatible(requiredJadxVersion)) {
 			LOG.warn("Plugin '{}' not loaded: requires '{}' jadx version which it is not compatible with current: {}",
-					pluginContext, requiredJadxVersion, verifyRequiredVersion.getJadxVersion());
+					pluginRuntime, requiredJadxVersion, verifyRequiredVersion.getJadxVersion());
 			return null;
 		}
-		LOG.debug("Loading plugin: {}", pluginContext);
-		if (!allPlugins.add(pluginContext)) {
-			throw new IllegalArgumentException("Duplicate plugin id: " + pluginContext + ", class " + plugin.getClass());
+		LOG.debug("Loading plugin: {}", pluginRuntime);
+		if (!allPlugins.add(pluginRuntime)) {
+			throw new IllegalArgumentException("Duplicate plugin id: " + pluginRuntime + ", class " + plugin.getClass());
 		}
-		addPluginListeners.forEach(l -> l.accept(pluginContext));
-		return pluginContext;
+		addPluginListeners.forEach(l -> l.accept(pluginRuntime));
+		return pluginRuntime;
 	}
 
 	public boolean unload(String pluginId) {
@@ -99,18 +113,18 @@ public class JadxPluginManager {
 		return result;
 	}
 
-	public SortedSet<PluginContext> getAllPluginContexts() {
+	public SortedSet<PluginRuntime> getAllPlugins() {
 		return allPlugins;
 	}
 
-	public SortedSet<PluginContext> getResolvedPluginContexts() {
+	public SortedSet<PluginRuntime> getResolvedPlugins() {
 		return resolvedPlugins;
 	}
 
 	private synchronized void resolve() {
-		Map<String, List<PluginContext>> provides = allPlugins.stream()
+		Map<String, List<PluginRuntime>> provides = allPlugins.stream()
 				.collect(Collectors.groupingBy(p -> p.getPluginInfo().getProvides()));
-		List<PluginContext> resolved = new ArrayList<>(provides.size());
+		List<PluginRuntime> resolved = new ArrayList<>(provides.size());
 		provides.forEach((provide, list) -> {
 			if (list.size() == 1) {
 				resolved.add(list.get(0));
@@ -121,40 +135,134 @@ public class JadxPluginManager {
 							.findFirst()
 							.ifPresent(resolved::add);
 				} else {
-					PluginContext selected = list.get(0);
+					PluginRuntime selected = list.get(0);
 					resolved.add(selected);
 					LOG.debug("Select providing '{}' plugin '{}', candidates: {}", provide, selected, list);
 				}
 			}
 		});
+		pruneMissingDependencies(resolved);
+		sortByDependencies(resolved);
 		resolvedPlugins.clear();
 		resolvedPlugins.addAll(resolved);
 	}
 
-	public void initAll() {
-		init(allPlugins);
-	}
-
-	public void initResolved() {
-		init(resolvedPlugins);
-	}
-
-	public void init(SortedSet<PluginContext> pluginContexts) {
-		AppContext defAppContext = buildDefaultAppContext();
-		for (PluginContext context : pluginContexts) {
-			try {
-				if (context.getAppContext() == null) {
-					context.setAppContext(defAppContext);
+	private static void pruneMissingDependencies(List<PluginRuntime> resolved) {
+		boolean removed;
+		do {
+			removed = false;
+			Set<String> availableIds = resolved.stream()
+					.map(PluginRuntime::getPluginId)
+					.collect(Collectors.toSet());
+			Iterator<PluginRuntime> it = resolved.iterator();
+			while (it.hasNext()) {
+				PluginRuntime plugin = it.next();
+				String missing = findMissingRequirement(plugin.getPluginInfo(), availableIds);
+				if (missing != null) {
+					LOG.warn("Plugin '{}' disabled: required plugin '{}' is not loaded",
+							plugin.getPluginId(), missing);
+					it.remove();
+					removed = true;
 				}
-				context.init();
-			} catch (Exception e) {
-				LOG.error("Failed to init plugin: {}", context.getPluginId(), e);
+			}
+		} while (removed);
+	}
+
+	private static @Nullable String findMissingRequirement(JadxPluginInfo info, Set<String> availableIds) {
+		for (String reqId : collectRequiredPluginIds(info)) {
+			if (!availableIds.contains(reqId)) {
+				return reqId;
 			}
 		}
-		for (PluginContext context : pluginContexts) {
-			JadxPluginOptions options = context.getOptions();
-			if (options != null) {
-				verifyOptions(context, options);
+		return null;
+	}
+
+	private static Set<String> collectRequiredPluginIds(JadxPluginInfo info) {
+		String parent = info.getParentPlugin();
+		List<String> deps = info.getDependencyPlugins();
+		if (parent == null && deps.isEmpty()) {
+			return Collections.emptySet();
+		}
+		Set<String> required = new LinkedHashSet<>();
+		if (parent != null) {
+			required.add(parent);
+		}
+		for (String dep : deps) {
+			if (dep.indexOf(':') == -1) {
+				required.add(dep);
+			}
+		}
+		return required;
+	}
+
+	private static List<PluginRuntime> sortByDependencies(Collection<PluginRuntime> plugins) {
+		Map<String, PluginRuntime> byId = new TreeMap<>();
+		for (PluginRuntime plugin : plugins) {
+			byId.put(plugin.getPluginId(), plugin);
+		}
+		List<PluginRuntime> ordered = new ArrayList<>(plugins.size());
+		Map<String, Integer> visitState = new HashMap<>(plugins.size());
+		List<String> stack = new ArrayList<>();
+		for (PluginRuntime plugin : byId.values()) {
+			visitPlugin(plugin, byId, visitState, stack, ordered);
+		}
+		return ordered;
+	}
+
+	private static void visitPlugin(PluginRuntime plugin, Map<String, PluginRuntime> byId,
+			Map<String, Integer> visitState, List<String> stack, List<PluginRuntime> ordered) {
+		String id = plugin.getPluginId();
+		int state = visitState.getOrDefault(id, 0);
+		if (state == 2) {
+			return;
+		}
+		if (state == 1) {
+			int cycleStart = stack.indexOf(id);
+			List<String> cycle = new ArrayList<>(stack.subList(cycleStart, stack.size()));
+			cycle.add(id);
+			throw new IllegalArgumentException("Cyclic plugin dependency detected: " + String.join(" -> ", cycle));
+		}
+		visitState.put(id, 1);
+		stack.add(id);
+		for (String reqId : collectRequiredPluginIds(plugin.getPluginInfo())) {
+			PluginRuntime req = byId.get(reqId);
+			if (req != null) {
+				visitPlugin(req, byId, visitState, stack, ordered);
+			}
+		}
+		stack.remove(stack.size() - 1);
+		visitState.put(id, 2);
+		ordered.add(plugin);
+	}
+
+	public void initAll(JadxDecompiler decompiler) {
+		init(decompiler, allPlugins);
+	}
+
+	public void initResolved(JadxDecompiler decompiler) {
+		init(decompiler, resolvedPlugins);
+	}
+
+	public void init(JadxDecompiler decompiler, SortedSet<PluginRuntime> plugins) {
+		List<PluginRuntime> orderedPlugins = sortByDependencies(plugins);
+		AppContext defAppContext = buildDefaultAppContext();
+		for (PluginRuntime pluginRuntime : orderedPlugins) {
+			try {
+				if (pluginRuntime.getAppContext() == null) {
+					pluginRuntime.setAppContext(defAppContext);
+				}
+				pluginRuntime.init(new PluginContext(decompiler, pluginsData, pluginRuntime));
+			} catch (Exception e) {
+				LOG.error("Failed to init plugin: {}", pluginRuntime.getPluginId(), e);
+			}
+		}
+		for (PluginRuntime pluginRuntime : orderedPlugins) {
+			PluginContext context = pluginRuntime.getPluginContext();
+			if (context != null) {
+				JadxPluginOptions options = context.getOptions();
+				if (options != null) {
+					verifyOptions(context, options);
+				}
 			}
 		}
 	}
@@ -167,8 +275,10 @@ public class JadxPluginManager {
 		unload(resolvedPlugins);
 	}
 
-	public void unload(SortedSet<PluginContext> pluginContexts) {
-		for (PluginContext context : pluginContexts) {
+	public void unload(SortedSet<PluginRuntime> pluginContexts) {
+		List<PluginRuntime> orderedPlugins = sortByDependencies(pluginContexts);
+		Collections.reverse(orderedPlugins);
+		for (PluginRuntime context : orderedPlugins) {
 			try {
 				context.unload();
 			} catch (Exception e) {
@@ -180,7 +290,7 @@ public class JadxPluginManager {
 	private AppContext buildDefaultAppContext() {
 		AppContext appContext = new AppContext();
 		appContext.setGuiContext(null);
-		appContext.setFilesGetter(decompiler.getArgs().getFilesGetter());
+		appContext.setFilesGetter(jadxArgs.getFilesGetter());
 		return appContext;
 	}
 
@@ -207,16 +317,9 @@ public class JadxPluginManager {
 		});
 	}
 
-	public List<JadxCodeInput> getCodeInputs() {
-		return getResolvedPluginContexts()
-				.stream()
-				.flatMap(p -> p.getCodeInputs().stream())
-				.collect(Collectors.toList());
-	}
-
-	public void registerAddPluginListener(Consumer<PluginContext> listener) {
+	public void registerAddPluginListener(Consumer<PluginRuntime> listener) {
 		this.addPluginListeners.add(listener);
 		// run for already added plugins
-		getAllPluginContexts().forEach(listener);
+		getAllPlugins().forEach(listener);
 	}
 }

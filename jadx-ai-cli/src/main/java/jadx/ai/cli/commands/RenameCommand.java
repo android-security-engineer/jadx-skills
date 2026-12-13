@@ -87,11 +87,16 @@ public class RenameCommand extends AbstractCommand {
 		String oldName = cls.getFullName();
 		if (removeAlias) {
 			cls.removeAlias();
+		} else {
+			// Actually apply the alias. Reporting a rename without calling the jadx rename
+			// mechanism produced a "success" that changed nothing — the caller then queried the
+			// new name and got ClassNotFound.
+			cls.getClassNode().rename(newName);
 		}
 		RenameResult result = new RenameResult();
 		result.targetType = "class";
 		result.oldName = oldName;
-		result.newName = removeAlias ? cls.getFullName() : newName;
+		result.newName = cls.getFullName();
 		result.action = removeAlias ? "removeAlias" : "rename";
 		return JsonOutput.ok(result);
 	}
@@ -113,17 +118,27 @@ public class RenameCommand extends AbstractCommand {
 		}
 		List<RenameResult> results = new ArrayList<>();
 		for (JavaMethod m : methods) {
-			String oldName = m.getFullName();
+			// Capture the full signature before renaming: MethodNode#rename rewrites the alias
+			// that getFullName() embeds, so reading it afterwards reports the new name as "old".
+			String oldFullName = m.getFullName();
+			String oldName = m.getName();
 			if (removeAlias) {
 				m.removeAlias();
+			} else {
+				// MethodNode#rename also propagates the alias to override-related methods, so
+				// renaming one overload of an overriding group renames the group consistently.
+				m.getMethodNode().rename(newName);
 			}
 			RenameResult r = new RenameResult();
 			r.targetType = "method";
 			r.oldName = oldName;
-			r.newName = removeAlias ? m.getFullName() : newName;
+			r.newName = removeAlias ? m.getName() : newName;
 			r.action = removeAlias ? "removeAlias" : "rename";
+			r.oldFullName = oldFullName;
 			results.add(r);
 		}
+		// Decompiled output is cached per class; a rename invalidates it.
+		cls.reload();
 		return JsonOutput.list(results);
 	}
 
@@ -189,6 +204,8 @@ public class RenameCommand extends AbstractCommand {
 		String targetType;
 		String oldName;
 		String newName;
+		/** Fully-qualified name before the rename; method signatures change with the alias. */
+		String oldFullName;
 		String action;
 	}
 }

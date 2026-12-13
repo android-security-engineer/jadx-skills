@@ -4,14 +4,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import org.jetbrains.annotations.ApiStatus;
-
 import jadx.api.metadata.ICodeAnnotation;
 import jadx.api.metadata.ICodeNodeRef;
-import jadx.api.plugins.input.data.IMethodRef;
 import jadx.core.dex.attributes.AType;
 import jadx.core.dex.attributes.nodes.MethodOverrideAttr;
 import jadx.core.dex.info.AccessInfo;
+import jadx.core.dex.info.MethodInfo;
 import jadx.core.dex.instructions.args.ArgType;
 import jadx.core.dex.nodes.MethodNode;
 import jadx.core.utils.Utils;
@@ -33,6 +31,14 @@ public final class JavaMethod implements JavaNode {
 	@Override
 	public String getFullName() {
 		return mth.getMethodInfo().getFullName();
+	}
+
+	public String getRawName() {
+		return mth.getName();
+	}
+
+	public String getShortId() {
+		return mth.getMethodInfo().getShortId();
 	}
 
 	@Override
@@ -73,7 +79,7 @@ public final class JavaMethod implements JavaNode {
 		return getDeclaringClass().getRootDecompiler().convertNodes(mth.getUsed());
 	}
 
-	public List<IMethodRef> getUnresolvedUsed() {
+	public List<MethodInfo> getUnresolvedUsed() {
 		return mth.getUnresolvedUsed();
 	}
 
@@ -103,6 +109,10 @@ public final class JavaMethod implements JavaNode {
 
 	@Override
 	public int getDefPos() {
+		MethodNode currentMth = mth.getParentClass().searchMethod(mth.getMethodInfo());
+		if (currentMth != null) {
+			return currentMth.getDefPosition();
+		}
 		return mth.getDefPosition();
 	}
 
@@ -128,10 +138,6 @@ public final class JavaMethod implements JavaNode {
 		return mth;
 	}
 
-	/**
-	 * Internal API. Not Stable!
-	 */
-	@ApiStatus.Internal
 	public MethodNode getMethodNode() {
 		return mth;
 	}

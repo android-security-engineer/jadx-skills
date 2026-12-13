@@ -1,11 +1,7 @@
 package jadx.core;
 
-import java.io.InputStream;
-import java.net.URL;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.List;
-import java.util.jar.Manifest;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,7 +11,6 @@ import jadx.api.JadxArgs;
 import jadx.core.deobf.DeobfuscatorVisitor;
 import jadx.core.deobf.SaveDeobfMapping;
 import jadx.core.dex.attributes.AFlag;
-import jadx.core.dex.visitors.AdjustForIfMergeVisitor;
 import jadx.core.dex.visitors.AnonymousClassVisitor;
 import jadx.core.dex.visitors.ApplyVariableNames;
 import jadx.core.dex.visitors.AttachCommentsVisitor;
@@ -30,6 +25,7 @@ import jadx.core.dex.visitors.DotGraphVisitor;
 import jadx.core.dex.visitors.EnumVisitor;
 import jadx.core.dex.visitors.ExtractFieldInit;
 import jadx.core.dex.visitors.FallbackModeVisitor;
+import jadx.core.dex.visitors.FixInstructionsVisitor;
 import jadx.core.dex.visitors.FixSwitchOverEnum;
 import jadx.core.dex.visitors.GenericTypesVisitor;
 import jadx.core.dex.visitors.IDexTreeVisitor;
@@ -57,6 +53,7 @@ import jadx.core.dex.visitors.debuginfo.DebugInfoApplyVisitor;
 import jadx.core.dex.visitors.debuginfo.DebugInfoAttachVisitor;
 import jadx.core.dex.visitors.finaly.MarkFinallyVisitor;
 import jadx.core.dex.visitors.fixaccessmodifiers.FixAccessModifiers;
+import jadx.core.dex.visitors.fixaccessmodifiers.PrepareAccessFlags;
 import jadx.core.dex.visitors.gradle.NonFinalResIdsVisitor;
 import jadx.core.dex.visitors.kotlin.ProcessKotlinInternals;
 import jadx.core.dex.visitors.prepare.AddAndroidConstants;
@@ -79,6 +76,7 @@ import jadx.core.dex.visitors.typeinference.FinishTypeInference;
 import jadx.core.dex.visitors.typeinference.FixTypesVisitor;
 import jadx.core.dex.visitors.typeinference.TypeInferenceVisitor;
 import jadx.core.dex.visitors.usage.UsageInfoVisitor;
+import jadx.core.utils.JadxBuildInfo;
 import jadx.core.utils.exceptions.JadxRuntimeException;
 
 public class Jadx {
@@ -103,6 +101,7 @@ public class Jadx {
 
 	public static List<IDexTreeVisitor> getPreDecompilePassesList() {
 		List<IDexTreeVisitor> passes = new ArrayList<>();
+		passes.add(new PrepareAccessFlags());
 		passes.add(new SignatureProcessor());
 		passes.add(new OverrideMethodVisitor());
 		passes.add(new AddAndroidConstants());
@@ -157,7 +156,8 @@ public class Jadx {
 		passes.add(new FixTypesVisitor());
 		passes.add(new FinishTypeInference());
 
-		passes.add(new AdjustForIfMergeVisitor());
+		// TODO: disabled until issue resolved, check TODO comment inside
+		// passes.add(new AdjustForIfMergeVisitor());
 
 		if (args.getUseKotlinMethodsForVarNames() != JadxArgs.UseKotlinMethodsForVarNames.DISABLE) {
 			passes.add(new ProcessKotlinInternals());
@@ -192,6 +192,7 @@ public class Jadx {
 		passes.add(new MethodInvokeVisitor());
 		passes.add(new SimplifyVisitor());
 		passes.add(new CheckRegions());
+		passes.add(new FixInstructionsVisitor());
 
 		passes.add(new EnumVisitor());
 		passes.add(new FixSwitchOverEnum());
@@ -268,37 +269,11 @@ public class Jadx {
 
 	public static final String VERSION_DEV = "dev";
 
-	private static String version;
-
 	public static String getVersion() {
-		if (version == null) {
-			version = searchJadxVersion();
-		}
-		return version;
+		return JadxBuildInfo.getJadxVersion();
 	}
 
 	public static boolean isDevVersion() {
 		return getVersion().equals(VERSION_DEV);
-	}
-
-	private static String searchJadxVersion() {
-		try {
-			ClassLoader classLoader = Jadx.class.getClassLoader();
-			if (classLoader != null) {
-				Enumeration<URL> resources = classLoader.getResources("META-INF/MANIFEST.MF");
-				while (resources.hasMoreElements()) {
-					try (InputStream is = resources.nextElement().openStream()) {
-						Manifest manifest = new Manifest(is);
-						String ver = manifest.getMainAttributes().getValue("jadx-version");
-						if (ver != null) {
-							return ver;
-						}
-					}
-				}
-			}
-		} catch (Exception e) {
-			LOG.error("Can't get manifest file", e);
-		}
-		return VERSION_DEV;
 	}
 }

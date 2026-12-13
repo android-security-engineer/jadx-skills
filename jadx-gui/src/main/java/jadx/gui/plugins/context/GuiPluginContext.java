@@ -4,10 +4,11 @@ import java.awt.Container;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import javax.swing.ImageIcon;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
-import javax.swing.JPanel;
 import javax.swing.KeyStroke;
 
 import org.jetbrains.annotations.Nullable;
@@ -17,14 +18,21 @@ import org.slf4j.LoggerFactory;
 import jadx.api.JadxDecompiler;
 import jadx.api.JavaClass;
 import jadx.api.JavaNode;
+import jadx.api.gui.IMainWindow;
+import jadx.api.gui.dock.DockableOptions;
+import jadx.api.gui.dock.JadxDockable;
+import jadx.api.gui.plugins.JadxGuiContextExt;
 import jadx.api.gui.tree.ITreeNode;
 import jadx.api.metadata.ICodeNodeRef;
 import jadx.api.plugins.events.IJadxEvents;
 import jadx.api.plugins.events.types.NodeRenamedByUser;
 import jadx.api.plugins.gui.ISettingsGroup;
-import jadx.api.plugins.gui.JadxGuiContext;
 import jadx.api.plugins.gui.JadxGuiSettings;
+import jadx.api.plugins.options.JadxPluginOptions;
+import jadx.api.plugins.options.OptionDescription;
+import jadx.api.plugins.options.OptionFlag;
 import jadx.core.plugins.PluginContext;
+import jadx.core.plugins.PluginRuntime;
 import jadx.core.utils.exceptions.JadxRuntimeException;
 import jadx.gui.settings.data.ITabStatePersist;
 import jadx.gui.treemodel.JNode;
@@ -36,24 +44,54 @@ import jadx.gui.ui.panel.ContentPanel;
 import jadx.gui.utils.IconsCache;
 import jadx.gui.utils.UiUtils;
 
-public class GuiPluginContext implements JadxGuiContext {
+public class GuiPluginContext implements JadxGuiContextExt {
 	private static final Logger LOG = LoggerFactory.getLogger(GuiPluginContext.class);
 
 	private final CommonGuiPluginsContext commonContext;
-	private final PluginContext pluginContext;
+	private final GuiPluginsRegistry registry;
+	private final PluginRuntime pluginRuntime;
 
 	private @Nullable ISettingsGroup customSettingsGroup;
 
-	public GuiPluginContext(CommonGuiPluginsContext commonContext, PluginContext pluginContext) {
+	GuiPluginContext(CommonGuiPluginsContext commonContext, GuiPluginsRegistry registry, PluginRuntime pluginRuntime) {
 		this.commonContext = commonContext;
-		this.pluginContext = pluginContext;
+		this.registry = registry;
+		this.pluginRuntime = pluginRuntime;
+	}
+
+	@Override
+	public IMainWindow getMainWindow() {
+		return commonContext.getMainWindow();
+	}
+
+	@Override
+	public void registerOptions(JadxPluginOptions options) {
+		if (options != null && commonContext.isGlobalPlugin(this)) {
+			verifyGlobalOptions(options);
+		}
+		pluginRuntime.registerOptions(options);
 	}
 
 	public CommonGuiPluginsContext getCommonContext() {
 		return commonContext;
 	}
 
-	public PluginContext getPluginContext() {
+	GuiPluginsRegistry getRegistry() {
+		return registry;
+	}
+
+	public String getPluginId() {
+		return pluginRuntime.getPluginId();
+	}
+
+	/**
+	 * Internal method with plugin load guard
+	 */
+	PluginContext getPluginContext() {
+		PluginContext pluginContext = pluginRuntime.getPluginContext();
+		if (pluginContext == null) {
+			throw new JadxRuntimeException("Plugin not yet loaded");
+		}
 		return pluginContext;
 	}
 
@@ -69,26 +107,31 @@ public class GuiPluginContext implements JadxGuiContext {
 
 	@Override
 	public void addMenuAction(String name, Runnable action) {
-		commonContext.addMenuAction(name, action);
+		commonContext.addMenuAction(registry, name, action);
 	}
 
 	@Override
 	public void addPopupMenuAction(String name, @Nullable Function<ICodeNodeRef, Boolean> enabled,
 			@Nullable String keyBinding, Consumer<ICodeNodeRef> action) {
-		commonContext.getCodePopupActionList().add(new CodePopupAction(name, enabled, keyBinding, action));
+		registry.getCodePopupActions().add(new CodePopupAction(name, enabled, keyBinding, action));
 	}
 
 	@Override
 	public void addTreePopupMenuEntry(String name, Predicate<ITreeNode> addPredicate, Consumer<ITreeNode> action) {
-		commonContext.getTreePopupMenuEntries().add(new TreePopupMenuEntry(name, addPredicate, action));
+		registry.getTreePopupMenuEntries().add(new TreePopupMenuEntry(name, addPredicate, action));
 	}
 
 	public void registerTreeInputCategory(ITreeInputCategory inputCategory) {
-		commonContext.getTreeInputCategories().add(inputCategory);
+		registry.getTreeInputCategories().add(inputCategory);
 	}
 
 	public void registerTabStatePersistAdapter(ITabStatePersist tabStatePersist) {
-		commonContext.getTabStatePersistAdapters().add(tabStatePersist);
+		registry.getTabStatePersistAdapters().add(tabStatePersist);
+	}
+
+	@Override
+	public JadxDockable addDockable(DockableOptions options, Supplier<JComponent> content) {
+		return commonContext.addDockable(registry, getPluginId(), options, content);
 	}
 
 	@Override
@@ -97,13 +140,7 @@ public class GuiPluginContext implements JadxGuiContext {
 		if (keyStroke == null) {
 			throw new IllegalArgumentException("Failed to parse key binding: " + keyBinding);
 		}
-		JPanel mainPanel = (JPanel) commonContext.getMainWindow().getContentPane();
-		Object prevBinding = mainPanel.getInputMap().get(keyStroke);
-		if (prevBinding != null) {
-			return false;
-		}
-		UiUtils.addKeyBinding(mainPanel, keyStroke, id, action);
-		return true;
+		return commonContext.addKeyBinding(registry, new KeyBindingEntry(id, keyStroke, action));
 	}
 
 	@Override
@@ -147,7 +184,7 @@ public class GuiPluginContext implements JadxGuiContext {
 	}
 
 	@Override
-	public ICodeNodeRef getNodeUnderCaret() {
+	public @Nullable ICodeNodeRef getNodeUnderCaret() {
 		CodeArea codeArea = getCodeArea();
 		if (codeArea != null) {
 			JNode nodeUnderCaret = codeArea.getNodeUnderCaret();
@@ -159,7 +196,7 @@ public class GuiPluginContext implements JadxGuiContext {
 	}
 
 	@Override
-	public ICodeNodeRef getNodeUnderMouse() {
+	public @Nullable ICodeNodeRef getNodeUnderMouse() {
 		CodeArea codeArea = getCodeArea();
 		if (codeArea != null) {
 			JNode nodeUnderMouse = codeArea.getNodeUnderMouse();
@@ -171,7 +208,7 @@ public class GuiPluginContext implements JadxGuiContext {
 	}
 
 	@Override
-	public ICodeNodeRef getEnclosingNodeUnderCaret() {
+	public @Nullable ICodeNodeRef getEnclosingNodeUnderCaret() {
 		CodeArea codeArea = getCodeArea();
 		if (codeArea != null) {
 			JNode nodeUnderMouse = codeArea.getEnclosingNodeUnderCaret();
@@ -183,7 +220,7 @@ public class GuiPluginContext implements JadxGuiContext {
 	}
 
 	@Override
-	public ICodeNodeRef getEnclosingNodeUnderMouse() {
+	public @Nullable ICodeNodeRef getEnclosingNodeUnderMouse() {
 		CodeArea codeArea = getCodeArea();
 		if (codeArea != null) {
 			JNode nodeUnderMouse = codeArea.getEnclosingNodeUnderMouse();
@@ -249,5 +286,13 @@ public class GuiPluginContext implements JadxGuiContext {
 		}
 		IJadxEvents events = commonContext.getMainWindow().events();
 		events.send(new NodeRenamedByUser(nodeRef, "", newName));
+	}
+
+	private static void verifyGlobalOptions(JadxPluginOptions options) {
+		for (OptionDescription option : options.getOptionsDescriptions()) {
+			if (option.getFlags().contains(OptionFlag.PER_PROJECT)) {
+				throw new IllegalArgumentException("Per project option not allowed in global plugin: " + option.name());
+			}
+		}
 	}
 }
