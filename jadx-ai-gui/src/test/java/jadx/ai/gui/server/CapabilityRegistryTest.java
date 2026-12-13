@@ -103,6 +103,7 @@ class CapabilityRegistryTest {
 			"panel/action", "search/dialog", "search/run", "comment/action", "graph", "usage-dialog", "goto-declaration",
 			"code/action",
 			"tab/action", "editor/action", "debugger/action", "hex/action", "export-class",
+			"export-package", "open-resource",
 			"dialog/action", "mappings/action", "navigation/action", "breakpoint/action", "menu/action", "actions", "action/run",
 			"current-class", "all-classes", "selected-text", "class-source", "smali-of-class",
 			"methods-of-class", "fields-of-class", "main-application-classes-code",

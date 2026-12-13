@@ -219,6 +219,7 @@ public class GuiWidgetRoutes {
                 collectComponents(menuBar, position.isEmpty() ? "menubar" : position + ".menubar",
                         depth + 1, out, namesOnly, filter);
             }
+            collectDetachedPopups(position, depth, out, namesOnly, filter);
             return;
         }
         if (!(component instanceof Container) || isLeafContainer(component)) {
@@ -237,6 +238,73 @@ public class GuiWidgetRoutes {
         // Menus attach to their parent by action, not by child index; a menu still shows up
         // under its owning component so a click path can reach it.
         collectPopup(component, position, depth, out, namesOnly, filter);
+    }
+
+    /**
+     * Popups that are showing but not attached to any component's {@code componentPopupMenu}: the
+     * project tree and menus built by a mouse listener create their JPopupMenu at show time and
+     * live in the window's heavyweight popup layer. Without this pass a right-clicked tree menu
+     * is invisible to the API even though it is on screen.
+     */
+    private void collectDetachedPopups(String windowPrefix, int depth, List<Map<String, Object>> out,
+            boolean namesOnly, String filter) {
+        if (depth >= MAX_WALK_DEPTH) {
+            return;
+        }
+        int index = 0;
+        for (JPopupMenu popup : showingDetachedPopups()) {
+            String path = (windowPrefix.isEmpty() ? "" : windowPrefix + ".") + "menu:" + (index++);
+            collectComponents(popup, path, depth + 1, out, namesOnly, filter);
+        }
+    }
+
+    /**
+     * Popups currently on screen that are not reachable through a component's
+     * {@code componentPopupMenu}. Swing hosts these in a dedicated popup window — a
+     * {@code JWindow} for lightweight menus and a {@code Popup$HeavyWeightWindow} otherwise —
+     * so the lookup accepts any window whose descendant tree contains a showing JPopupMenu.
+     */
+    private static List<JPopupMenu> showingDetachedPopups() {
+        List<JPopupMenu> popups = new ArrayList<>();
+        for (Window window : Window.getWindows()) {
+            if (!window.isShowing() || window instanceof JFrame || window instanceof JDialog) {
+                continue;
+            }
+            JPopupMenu popup = findShowingPopup(window, 0);
+            if (popup != null && popup.getComponentCount() > 0) {
+                popups.add(popup);
+            }
+        }
+        return popups;
+    }
+
+    private static JPopupMenu findShowingPopup(Component component, int depth) {
+        if (depth > 8) {
+            return null;
+        }
+        if (component instanceof JPopupMenu) {
+            return ((JPopupMenu) component).isShowing() ? (JPopupMenu) component : null;
+        }
+        if (!(component instanceof Container)) {
+            return null;
+        }
+        Container container = (Container) component;
+        for (int i = 0; i < container.getComponentCount(); i++) {
+            JPopupMenu found = findShowingPopup(container.getComponent(i), depth + 1);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    /** The Nth showing detached JPopupMenu, matching the order used by collectDetachedPopups. */
+    private static JPopupMenu detachedPopupAt(int index) {
+        if (index < 0) {
+            return null;
+        }
+        List<JPopupMenu> popups = showingDetachedPopups();
+        return index < popups.size() ? popups.get(index) : null;
     }
 
     private void collectPopup(Component component, String position, int depth, List<Map<String, Object>> out,
@@ -514,9 +582,48 @@ public class GuiWidgetRoutes {
                 window.toFront();
                 break;
             }
+            case "context_menu": {
+                // Open a component's context menu by path. The project tree builds its menu in a
+                // mouse listener from the cursor position, which no synthetic event supplies, so
+                // a right click on a tree row produced nothing. This action selects the row and
+                // opens the menu the way the mouse path would.
+                Component target = requireComponent(windowPath, path);
+                JPopupMenu shown;
+                if (target instanceof JTree) {
+                    int row = GuiRequestUtils.optionalInt(request, "row", -1);
+                    if (row < 0) {
+                        row = ((JTree) target).getLeadSelectionRow();
+                    }
+                    ((JTree) target).setSelectionRow(row);
+                    if (mainWindow == null) {
+                        throw new IllegalArgumentException("No main window to open a tree menu for");
+                    }
+                    shown = mainWindow.showTreePopupMenuForRow(row);
+                } else {
+                    // Other components keep their menu in getComponentPopupMenu; showing it at the
+                    // component's center lets a client click it by path afterwards.
+                    shown = popupOf(target);
+                    if (shown == null) {
+                        throw new IllegalArgumentException("Component has no context menu: " + displayName(target));
+                    }
+                    shown.show(target, Math.max(1, target.getWidth() / 2), Math.max(1, target.getHeight() / 2));
+                }
+                // Report what actually opened: a null menu means the node contributed no entries,
+                // and entries=0/shown=false tells a client the popup did not materialize.
+                Map<String, Object> detail = new LinkedHashMap<>();
+                detail.put("ok", true);
+                detail.put("action", normalized);
+                detail.put("window", windowPath == null ? "main" : windowPath);
+                detail.put("path", path);
+                detail.put("entries", shown == null ? 0 : shown.getComponentCount());
+                detail.put("shown", shown != null && shown.isShowing());
+                detail.put("menu_path", null);
+                return detail;
+            }
             default:
                 throw new IllegalArgumentException("Unknown widget action: " + action
-                        + ". Supported: click, type, key, focus, select_tab, select_row, dismiss, show_window");
+                        + ". Supported: click, type, key, focus, select_tab, select_row, dismiss, show_window, "
+                        + "context_menu");
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", true);
@@ -1030,6 +1137,25 @@ public class GuiWidgetRoutes {
     private Component findByPath(Component root, String path) {
         if (root == null) {
             return null;
+        }
+        // A detached popup path is "<window-subtree>.menu:N[.i...]": the popup lives in Swing's
+        // own popup window, not under the window whose enumeration lists it, so the prefix up to
+        // "menu:N" only identifies it and is not navigated.
+        int menuAt = path.indexOf("menu:");
+        if (menuAt >= 0) {
+            int segEnd = path.indexOf('.', menuAt);
+            String menuSegment = segEnd < 0 ? path.substring(menuAt) : path.substring(menuAt, segEnd);
+            int index;
+            try {
+                index = Integer.parseInt(menuSegment.substring("menu:".length()));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Invalid menu index in path: " + menuSegment);
+            }
+            Component menu = detachedPopupAt(index);
+            if (menu == null || segEnd < 0) {
+                return menu;
+            }
+            return findByPath(menu, path.substring(segEnd + 1));
         }
         Component current = root;
         String[] parts = path.split("\\.");

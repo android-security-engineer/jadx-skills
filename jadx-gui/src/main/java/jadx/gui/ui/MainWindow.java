@@ -1041,6 +1041,20 @@ public class MainWindow extends JFrame implements IMainWindow {
 		if (node == null) {
 			return;
 		}
+		showTreePopupMenu(node, tree, e.getX(), e.getY());
+	}
+
+	/**
+	 * Show the project tree's context menu for a node, built exactly as a right click builds it
+	 * (node menu + plugin-contributed entries). The mouse path needs a real cursor position;
+	 * automation has no cursor, so it selects the row and bottoms the menu at that row's location.
+	 *
+	 * @return the shown menu, or {@code null} when the node has no entries
+	 */
+	public @Nullable JPopupMenu showTreePopupMenu(JNode node, Component invoker, int x, int y) {
+		if (node == null) {
+			return null;
+		}
 		JPopupMenu menu = node.onTreePopupMenu(this);
 		for (TreePopupMenuEntry entry : guiPluginsManager.getPluginsContext().getTreePopupMenuEntries()) {
 			JMenuItem menuItem = entry.buildEntry(node);
@@ -1052,8 +1066,31 @@ public class MainWindow extends JFrame implements IMainWindow {
 			}
 		}
 		if (menu != null) {
-			menu.show(e.getComponent(), e.getX(), e.getY());
+			menu.show(invoker, x, y);
 		}
+		return menu;
+	}
+
+	/**
+	 * Automation entry point: open the tree context menu for the node on {@code row} (a visible
+	 * JTree row index). Selected node is honored so a client can click the popup later by path.
+	 */
+	public @Nullable JPopupMenu showTreePopupMenuForRow(int row) {
+		JTree tree = getTree();
+		if (row < 0 || row >= tree.getRowCount()) {
+			throw new IllegalArgumentException("row must be between 0 and " + (tree.getRowCount() - 1));
+		}
+		TreePath path = tree.getPathForRow(row);
+		Object last = path == null ? null : path.getLastPathComponent();
+		if (!(last instanceof JNode)) {
+			throw new IllegalArgumentException("Row " + row + " is not a tree node");
+		}
+		JNode node = (JNode) last;
+		tree.setSelectionRow(row);
+		java.awt.Rectangle bounds = tree.getRowBounds(row);
+		int x = bounds == null ? 0 : bounds.x + bounds.width / 2;
+		int y = bounds == null ? 0 : bounds.y + bounds.height / 2;
+		return showTreePopupMenu(node, tree, x, y);
 	}
 
 	@Nullable
@@ -1204,6 +1241,103 @@ public class MainWindow extends JFrame implements IMainWindow {
 
 		JResource res = new JResource(androidManifest, androidManifest.getDeobfName(), JResource.JResType.FILE);
 		tabsController.codeJump(res);
+	}
+
+	/**
+	 * Open a resource file in a tab, exactly like clicking it in the project tree. The name is
+	 * the deobfuscated resource name from the tree ({@code res/values/strings.xml},
+	 * {@code AndroidManifest.xml}, or a subfile of {@code resources.arsc}). Resource contents are
+	 * readable over the API today but could not be *shown*; this closes that gap.
+	 */
+	public JResource openResourceByName(String resourceName) {
+		JRoot root = treeRoot;
+		if (root == null) {
+			throw new IllegalArgumentException("No project loaded");
+		}
+		JResource found = findResource(root, resourceName);
+		if (found == null) {
+			// resources.arsc subfiles only appear after the archive's table is decoded, which
+			// normally happens when a person expands it in the tree. Decode it on demand, then
+			// look again before giving up.
+			JResource arsc = findResourceFile(root, "resources.arsc");
+			if (arsc != null) {
+				arsc.loadNode();
+				found = findResource(root, resourceName);
+			}
+		}
+		if (found == null) {
+			throw new IllegalArgumentException("Resource not found: " + resourceName);
+		}
+		found.loadNode();
+		tabsController.codeJump(found);
+		selectNodeInTree(found);
+		return found;
+	}
+
+	/**
+	 * Does this resource node answer to the given name? `resources.arsc` subfiles are tree-named
+	 * by their container path ("values/strings.xml"), while clients copy the API resource list
+	 * ("res/values/strings.xml"), so a leading "res/" and a nested dir prefix are both accepted.
+	 */
+	private static boolean matchesResourceName(JResource res, String name) {
+		ResourceFile file = res.getResFile();
+		String deobfName = file == null ? null : file.getDeobfName();
+		String trimmed = name.startsWith("res/") ? name.substring("res/".length()) : name;
+		if (name.equals(deobfName) || name.equals(res.getName()) || name.equals(res.getShortName())) {
+			return true;
+		}
+		if (trimmed.equals(deobfName) || trimmed.equals(res.getName()) || trimmed.equals(res.getShortName())) {
+			return true;
+		}
+		// A subfile's own name is the container-relative path; the full path ends with it.
+		String ownName = res.getName();
+		return name.endsWith("/" + ownName) || trimmed.endsWith("/" + ownName);
+	}
+
+	/** Find a top-level resource archive by its exact file name (no subfile matching). */
+	private @Nullable JResource findResourceFile(JNode node, String fileName) {
+		if (node instanceof JResource) {
+			JResource res = (JResource) node;
+			ResourceFile file = res.getResFile();
+			if (res.getType() == JResource.JResType.FILE && file != null
+					&& fileName.equals(file.getDeobfName())) {
+				return res;
+			}
+		}
+		java.util.Enumeration<?> children = node.children();
+		while (children.hasMoreElements()) {
+			Object child = children.nextElement();
+			if (child instanceof JNode) {
+				JResource found = findResourceFile((JNode) child, fileName);
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return null;
+	}
+
+	private @Nullable JResource findResource(@Nullable JNode node, String name) {
+		if (node == null) {
+			return null;
+		}
+		if (node instanceof JResource) {
+			JResource res = (JResource) node;
+			if (res.getType() == JResource.JResType.FILE && matchesResourceName(res, name)) {
+				return res;
+			}
+		}
+		java.util.Enumeration<?> children = node.children();
+		while (children.hasMoreElements()) {
+			Object child = children.nextElement();
+			if (child instanceof JNode) {
+				JResource found = findResource((JNode) child, name);
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return null;
 	}
 
 	/**

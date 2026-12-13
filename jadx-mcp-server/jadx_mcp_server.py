@@ -551,9 +551,27 @@ async def gui_tab_action(action: str, class_name: str = "", consider_pins: bool 
 
 
 @mcp.tool()
-async def gui_editor_action(action: str, comment: str = "") -> dict:
-    """Editor context: toggle_search_bar, show_search_bar, comment_at_caret, word_under_caret, get_current_position."""
-    return await automation_tools.editor_action(action, comment)
+async def gui_editor_action(action: str, comment: str = "", offset: int = -1, line: int = -1,
+                            caret: bool = False) -> dict:
+    """Editor context: toggle_search_bar, show_search_bar, comment_at_caret, word_under_caret,
+    get_current_position, viewport, scroll_to (offset/line; caret=True moves the caret too)."""
+    return await automation_tools.editor_action(action, comment, offset, line, caret)
+
+
+@mcp.tool()
+async def gui_open_resource(name: str) -> dict:
+    """Show a resource file in a tab, like clicking it in the project tree.
+
+    ``name`` is the deobf resource name ("res/values/strings.xml", "AndroidManifest.xml") or a
+    resources.arsc subfile ("values/strings.xml").
+    """
+    return await automation_tools.open_resource(name)
+
+
+@mcp.tool()
+async def gui_export_package(package: str, path: str, format: str = "java") -> dict:
+    """Write a whole package (all classes, recursively) to a directory."""
+    return await automation_tools.export_package(package, path, format)
 
 
 @mcp.tool()
@@ -675,7 +693,8 @@ async def gui_widget_action(
 ) -> dict:
     """Act on a component by path from gui_widgets.
 
-    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window.
+    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window,
+    context_menu (``index`` selects the tree row whose popup to open).
     """
     return await automation_tools.gui_widget_action(
         action, path, window, text, key, ctrl, shift, alt, index, title, clear, submit

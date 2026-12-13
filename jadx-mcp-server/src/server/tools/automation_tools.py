@@ -194,13 +194,32 @@ async def tab_action(action: str, class_name: str = "", consider_pins: bool = Tr
     return await post_json_to_jadx("tab/action", payload)
 
 
-async def editor_action(action: str, comment: str = "") -> dict:
+async def editor_action(action: str, comment: str = "", offset: int = -1, line: int = -1,
+                        caret: bool = False) -> dict:
     """Editor context: toggle_search_bar, show_search_bar, comment_at_caret,
-    word_under_caret, get_current_position."""
+    word_under_caret, get_current_position, viewport, scroll_to (``offset``/``line``, ``caret``)."""
     payload = {"action": action}
     if comment:
         payload["comment"] = comment
+    if offset >= 0:
+        payload["offset"] = offset
+    if line > 0:
+        payload["line"] = line
+    if caret:
+        payload["caret"] = True
     return await post_json_to_jadx("editor/action", payload)
+
+
+async def open_resource(name: str) -> dict:
+    """Show a resource file in a tab, like clicking it in the project tree."""
+    return await post_json_to_jadx("open-resource", {"name": name})
+
+
+async def export_package(package: str, path: str, format: str = "java") -> dict:
+    """Write a whole package (recursively) to a directory as java/smali/simple/fallback."""
+    return await post_json_to_jadx(
+        "export-package", {"package": package, "path": path, "format": format}
+    )
 
 
 async def debugger_control(action: str) -> dict:
@@ -357,12 +376,15 @@ async def gui_widget_action(action: str, path: str = "", window: str = "main",
                             title: str = "", clear: bool = False, submit: bool = False) -> dict:
     """Act on a component by path.
 
-    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window.
+    ``action``: click, type, key, focus, select_tab, select_row, dismiss, show_window,
+    context_menu (``row`` selects the tree row whose popup to open).
     ``path`` comes from gui_widgets. ``click`` accepts button/click_count via extra keys.
     """
     payload = {"action": action, "window": window}
     if path:
         payload["path"] = path
+    if index >= 0:
+        payload["row"] = index
     if text:
         payload["text"] = text
     if key:

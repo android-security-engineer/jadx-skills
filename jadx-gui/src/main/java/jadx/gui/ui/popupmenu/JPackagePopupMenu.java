@@ -107,7 +107,7 @@ public class JPackagePopupMenu extends JPopupMenu {
 		return exportMenuItem;
 	}
 
-	private static void saveJPackage(JPackage pkg, Path savePath, JClassExportType exportType) {
+	public static void saveJPackage(JPackage pkg, Path savePath, JClassExportType exportType) {
 		Path subSavePath = savePath.resolve(pkg.getName());
 		try {
 			if (!Files.isDirectory(subSavePath)) {

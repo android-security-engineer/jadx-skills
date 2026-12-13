@@ -15,13 +15,15 @@ MCP 桥接 `jadx-mcp-server` 是 **GUI 模式的适配器**：MCP Client → HTT
 
 两种模式都实现了统一「能力发现」：客户端先拉能力清单，不要硬编码工具列表。
 
-> **实测口径（2026-12-13）**：GUI 模式 **68 条能力项**（每条带 `path` 与 `method`）、**30 个语义动作**，
-> MCP 桥 **82 个工具**（含 34 个 `gui_*` 自动化工具）；无头模式 9 个 system 命令 + 129 个分析命令，
+> **实测口径（2026-12-13）**：GUI 模式 **70 条能力项**（每条带 `path` 与 `method`）、**30 个语义动作**，
+> MCP 桥 **84 个工具**（含 36 个 `gui_*` 自动化工具）；无头模式 9 个 system 命令 + 129 个分析命令，
 > Java MCP 129 个工具与命令一一对应。**GUI 现在也能跑这 129 条命令**（`GET /commands` + `POST /execute`，
 > 直接作用于 GUI 的活动 decompiler），并可用 `GET /widgets` + `POST /widget/action` 按路径操作任意窗口/控件。
-> 模态文件选择器也能被接管（`POST /dialog/action {"action":"select_file",...}`），因此菜单里最后一批
-> 「必须人点」的操作也变成 API 可完成。GUI 自动化冒烟脚本 `jadx-ai-gui/scripts/gui-automation-smoke.py`
-> 实测 **48/48 通过**（已接入 `api-consistency-check.py`，GUI 可达时自动执行）。
+> 模态文件选择器也能被接管（`POST /dialog/action {"action":"select_file",...}`），项目树的右键菜单可用
+> `widget/action context_menu` 打开、按 `menu:N` 路径点击；资源可显式打开（`/open-resource`），整包可导出
+> （`/export-package`），编辑器视口可移动（`/editor/action scroll_to`）。GUI 自动化冒烟脚本
+> `jadx-ai-gui/scripts/gui-automation-smoke.py` 实测 **56/56 通过**（已接入 `api-consistency-check.py`，
+> GUI 可达时自动执行）。
 
 ---
 
@@ -29,7 +31,7 @@ MCP 桥接 `jadx-mcp-server` 是 **GUI 模式的适配器**：MCP Client → HTT
 
 HTTP 端点（`http://127.0.0.1:8650`）：
 
-- `GET /capabilities` —— 能力清单（mode=gui、68 条能力项，每项含 `path`+`method`、GUI 语义动作）
+- `GET /capabilities` —— 能力清单（mode=gui、70 条能力项，每项含 `path`+`method`、GUI 语义动作）
 - `GET /health`
 - `GET /gui/state` —— 语义状态（选中节点、打开的 Tab、编辑器模式、光标/选区；`?include_code=true` 在
   `current_panel.editor.text` 返回当前代码，过长时置 `text_truncated:true`）
@@ -37,6 +39,9 @@ HTTP 端点（`http://127.0.0.1:8650`）：
 - `GET /commands` / `POST /execute` —— **在 GUI 进程内跑全部 129 条分析命令**（作用于活动 decompiler）
 - `GET /windows` / `GET /widgets` / `POST /widget/action` —— 枚举并操作任意窗口/Swing 控件
 - `GET /window-screenshot` —— 任意窗口的 PNG（含未显示/模态对话框）
+- `POST /open-resource` —— 在标签页中显示一个资源文件（等价于在项目树里点击它）
+- `POST /export-package` —— 把一个包（含子包，递归）导出到目录
+- `POST /editor/action` 新增 `viewport` / `scroll_to`（按行或偏移移动视口，可同时移动光标）
 
 读取侧还有 30 余条 GET 端点（`/all-classes`、`/class-source`、`/smali-of-class`、`/methods-of-class`、
 `/xrefs-to-*`、`/manifest`、`/strings`、`/rename-*`、`/debug/*` 等）。**以 `/capabilities` 返回的
@@ -115,11 +120,13 @@ HTTP 端点（`http://127.0.0.1:8650`）：
 | `gui_execute_command(command, args)` | 在 GUI 进程内执行任意分析命令（结构化结果） |
 | `gui_windows` | 枚举全部窗口（主窗口、对话框、图窗口）及其稳定地址 |
 | `gui_widgets(window, query, names_only)` | 枚举某个窗口的 Swing 控件树（`content`/`menubar`/`popup` 子树路径） |
-| `gui_widget_action(action, path, ...)` | 按路径点击/输入/按键/聚焦/选 Tab/选行/关闭/显示窗口 |
+| `gui_widget_action(action, path, ...)` | 按路径点击/输入/按键/聚焦/选 Tab/选行/关闭/显示窗口；`context_menu` 打开右键菜单 |
 | `gui_window_screenshot(window, max_width, grayscale)` | 任意窗口 PNG（含未显示/模态对话框），base64 |
 | `gui_background_job` | 加载/导出/全量反编译是否在跑、进度百分比 |
+| `gui_open_resource(name)` | 在标签页中显示一个资源文件 |
+| `gui_export_package(package, path, format)` | 把整个包（递归）导出到目录 |
 
-桥接共 82 个工具。依赖 `fastmcp>=3.0.2`（`pip install` 或 `uv sync`）；离线环境可临时用
+桥接共 84 个工具。依赖 `fastmcp>=3.0.2`（`pip install` 或 `uv sync`）；离线环境可临时用
 `PYTHONPATH` shim 把 `mcp.server.fastmcp` 暴露成 `fastmcp` 包名，属权宜之计，不要写进交付物。
 
 ---

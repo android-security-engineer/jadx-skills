@@ -219,6 +219,8 @@ public class PluginServer implements HealthServer {
         app.post("/debugger/action", automation::handleDebuggerAction);
         app.post("/hex/action", automation::handleHexAction);
         app.post("/export-class", automation::handleExportClass);
+        app.post("/export-package", automation::handleExportPackage);
+        app.post("/open-resource", automation::handleOpenResource);
 
         // --- Dialogs / mappings / navigation ---
         app.post("/dialog/action", automation::handleDialogAction);

@@ -447,3 +447,28 @@ AI 照做必然报错。→ 整篇重写为实测可用的流程，并把「哪�
   服务器在嵌套循环里继续响应其它请求）。客户端应始终给这类调用设超时，或直接用 `select_file` /
   `save_option` 预先安排。
 - `automation_mode` 在 `GET /status` 可见；仅改"失败时抛异常"，正常路径仍弹窗（供人使用）。
+
+---
+
+## 十三、第八轮：树右键菜单、资源展示、整包导出、视口移动（2026-12-13 续）
+
+**目标**：第七轮解决了模态阻塞；本轮补齐「人能在界面上做、API 仍做不到」的剩余几项，并实测复现的缺陷。
+
+### A. 本轮修复/新增
+
+| # | 问题（实机复现） | 原因 | 处理 |
+|---|---|---|---|
+| 1 | **项目树右键菜单不可达**：右键点击后 `/widgets` 看不到任何菜单项 | 树菜单由 `MouseListener` 用 `getJNodeUnderMouse(e)` 取节点并临时 `JPopupMenu.show`，合成事件没有光标位置；且菜单挂在 `Popup$HeavyWeightWindow`，不是 `JWindow` | 主窗口新增 `showTreePopupMenu(node,…)` / `showTreePopupMenuForRow(row)`；widget 层新增 `context_menu` 动作（可选 `row`）。枚举侧递归查找任意显示窗口里的 `JPopupMenu`，以 `menu:N` 挂在窗口路径下；`findByPath` 特判该前缀。实测第 3 行（包）5 项、第 4 行（类）2 项（重命名/导出），可枚举可点击 |
+| 2 | **资源只能读、不能展示** | 没有打开资源标签页的入口 | `POST /open-resource {"name":…}`；`resources.arsc` 内的子文件（树里叫 `values/strings.xml`、API 列表里叫 `res/values/strings.xml`）两种写法都接受，未展开时按需解码 arsc。实测 strings/manifest/colors 均可打开，未知名 400 |
+| 3 | **整包导出缺失**（只有单类导出） | 树菜单的包导出未暴露 | `POST /export-package {"package","path","format"}`，递归导出子包；实测写出一组 `.java` |
+| 4 | **视口无法移动** | 只有 caret 相关动作 | `POST /editor/action` 新增 `scroll_to`（`line`/`offset`，`caret` 可选）与 `viewport`（读当前视口） |
+
+### B. 实测覆盖
+
+- 冒烟脚本扩到 **56/56**：新增 open-resource（strings/manifest/拒绝未知）、export-package、editor viewport/scroll_to、树 `context_menu` 可达性。
+- GUI 单测 40/40；`/capabilities` 70 条能力项、30 个语义动作；MCP 桥 84 个工具（含 36 个 `gui_*`）。
+
+### C. 仍属限制
+
+- 树菜单仍是**运行期快照**：菜单关闭后 `menu:N` 立即消失，调用方须先枚举同一瞬间的路径再点击。
+- `/export-package` 与树菜单走同一 `saveJPackage`，目录不存在时由 JADX 的文件写入逻辑报错，调用方应给出已存在的目录。

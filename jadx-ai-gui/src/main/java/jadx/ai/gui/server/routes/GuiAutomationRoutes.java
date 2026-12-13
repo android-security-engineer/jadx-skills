@@ -1078,12 +1078,61 @@ public class GuiAutomationRoutes {
                 }
                 return result;
             }
+            case "scroll_to": {
+                // Move the visible viewport to an offset/line, like dragging the scroll bar. The
+                // caret is left untouched when `caret` is false, so a client can look at a region
+                // without changing the editor state a later step depends on.
+                AbstractCodeArea area = requireCodePanel(panel).getCurrentCodeArea();
+                int offset = request.has("offset")
+                        ? GuiRequestUtils.requiredInt(request, "offset")
+                        : lineToOffset(area, GuiRequestUtils.requiredInt(request, "line"));
+                if (offset < 0 || offset > area.getDocument().getLength()) {
+                    throw new IllegalArgumentException("offset out of range: " + offset);
+                }
+                if (GuiRequestUtils.optionalBoolean(request, "caret", false)) {
+                    area.setCaretPosition(offset);
+                }
+                try {
+                    // modelToView can fail for an offset past the last laid-out line; fall back
+                    // to the caret's rectangle, which is always available.
+                    java.awt.Rectangle target = area.modelToView(offset);
+                    if (target != null) {
+                        area.scrollRectToVisible(target);
+                    } else {
+                        area.scrollRectToVisible(area.modelToView(area.getCaretPosition()));
+                    }
+                } catch (javax.swing.text.BadLocationException e) {
+                    throw new IllegalArgumentException("Cannot scroll to offset " + offset + ": " + e.getMessage());
+                }
+                return okResult(normalized);
+            }
+            case "viewport": {
+                AbstractCodeArea area = requireCodePanel(panel).getCurrentCodeArea();
+                java.awt.Point p = requireCodePanel(panel).getCurrentCodePanel().getCodeScrollPane()
+                        .getViewport().getViewPosition();
+                Map<String, Object> result = okResult(normalized);
+                result.put("x", p.x);
+                result.put("y", p.y);
+                result.put("caret_position", area.getCaretPosition());
+                return result;
+            }
             default:
                 throw new IllegalArgumentException("Unknown editor action: " + action
                         + ". Supported: toggle_search_bar, show_search_bar, comment_at_caret, "
-                        + "word_under_caret, get_current_position");
+                        + "word_under_caret, get_current_position, scroll_to, viewport");
         }
         return okResult(normalized);
+    }
+
+    /** 1-based line to document offset, clamped to the document length. */
+    private static int lineToOffset(AbstractCodeArea area, int line) {
+        try {
+            int lastLine = area.getLineCount();
+            int clamped = Math.max(1, Math.min(line, lastLine));
+            return area.getLineStartOffset(clamped - 1);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("line out of range: " + line);
+        }
     }
 
     private ClassCodeContentPanel requireCodePanel(ContentPanel panel) {
@@ -1240,6 +1289,89 @@ public class GuiAutomationRoutes {
         } catch (Exception e) {
             error(ctx, "Failed to export class", e);
         }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Open a resource file in a tab, and export a whole package
+    // ------------------------------------------------------------------------------------
+
+    /** POST /open-resource {"name": "res/values/strings.xml"} — show a resource like the tree does. */
+    public void handleOpenResource(Context ctx) {
+        try {
+            JsonNode request = GuiRequestUtils.readRequest(ctx, OBJECT_MAPPER);
+            ctx.json(runOnEdt(() -> {
+                String name = GuiRequestUtils.requiredText(request, "name");
+                jadx.gui.treemodel.JResource resource = mainWindow.openResourceByName(name);
+                Map<String, Object> result = okResult("open_resource");
+                result.put("name", resource.getName());
+                result.put("type", resource.getType().name());
+                return result;
+            }));
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            error(ctx, "Failed to open resource", e);
+        }
+    }
+
+    /** POST /export-package {"package": "...", "path": "...", "format": "java|smali|simple|fallback"} */
+    public void handleExportPackage(Context ctx) {
+        try {
+            JsonNode request = GuiRequestUtils.readRequest(ctx, OBJECT_MAPPER);
+            ctx.json(runOnEdt(() -> {
+                String pkgName = GuiRequestUtils.requiredText(request, "package");
+                Path raw = Path.of(GuiRequestUtils.requiredText(request, "path"));
+                jadx.gui.ui.popupmenu.JClassExportType type =
+                        parseExportType(GuiRequestUtils.optionalText(request, "format"));
+                jadx.gui.treemodel.JPackage pkg = findPackage(pkgName);
+                if (pkg == null) {
+                    throw new IllegalArgumentException("Package not found: " + pkgName);
+                }
+                jadx.gui.ui.popupmenu.JPackagePopupMenu.saveJPackage(pkg, raw, type);
+                Map<String, Object> result = okResult("export_package");
+                result.put("package", pkg.getPkg().getFullName());
+                result.put("path", raw.toAbsolutePath().toString());
+                return result;
+            }));
+        } catch (IllegalArgumentException e) {
+            ctx.status(400).json(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            error(ctx, "Failed to export package", e);
+        }
+    }
+
+    private jadx.gui.treemodel.JPackage findPackage(String name) {
+        jadx.gui.treemodel.JRoot root = mainWindow.getTreeRoot();
+        if (root != null) {
+            jadx.gui.treemodel.JPackage inTree = findPackageIn(root, name);
+            if (inTree != null) {
+                return inTree;
+            }
+        }
+        return null;
+    }
+
+    private jadx.gui.treemodel.JPackage findPackageIn(Object node, String name) {
+        if (!(node instanceof jadx.gui.treemodel.JNode)) {
+            return null;
+        }
+        if (node instanceof jadx.gui.treemodel.JPackage) {
+            jadx.gui.treemodel.JPackage pkg = (jadx.gui.treemodel.JPackage) node;
+            if (pkg.getPkg().getFullName().equals(name)) {
+                return pkg;
+            }
+        }
+        java.util.Enumeration<?> children = ((jadx.gui.treemodel.JNode) node).children();
+        while (children.hasMoreElements()) {
+            Object child = children.nextElement();
+            if (child instanceof jadx.gui.treemodel.JNode) {
+                jadx.gui.treemodel.JPackage found = findPackageIn(child, name);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private jadx.gui.ui.popupmenu.JClassExportType parseExportType(String format) {

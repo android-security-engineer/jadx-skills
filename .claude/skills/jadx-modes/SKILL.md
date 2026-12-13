@@ -107,9 +107,11 @@ curl -s "$B/window-screenshot?window=dialog:Find%20Usage&max_width=1200" -o dial
 ```
 
 Paths start at the window and have named subtrees: `content` (the layered pane),
-`menubar` (the JMenuBar) and `popup` (a component's context menu). Numeric segments are child
-indices, so `menubar.2.1` is item 1 of menu 2. Widget actions are `click`, `type`, `key`,
-`focus`, `select_tab`, `select_row`, `dismiss`, `show_window`. Each answer carries `ok`.
+`menubar` (the JMenuBar), `popup` (a component's context menu) and `menu:N` (a popup menu that is
+currently on screen but attached to no component — e.g. one the project tree built in a mouse
+listener). Numeric segments are child indices, so `menubar.2.1` is item 1 of menu 2. Widget
+actions are `click`, `type`, `key`, `focus`, `select_tab`, `select_row`, `dismiss`, `show_window`,
+`context_menu` (open a component's menu; for a JTree pass `row`). Each answer carries `ok`.
 
 Window addresses are **pinned on first enumeration**: a JADX dialog retitles asynchronously
 (the usage dialog is `dialog:查找` when it opens and `dialog:查找: MainActivity` a moment later),
@@ -197,14 +199,39 @@ Notes that cost time to rediscover:
 - `all-classes` includes inner classes (`R.color`, `R.layout`, …); the headless default
   `list -t classes` does not. Use `withInners: true` headlessly for parity.
 
-The MCP adapter for this mode is the Python bridge in `jadx-mcp-server/` (82 tools, port 8650) —
-including 34 `gui_*` tools (`gui_project_action`, `gui_screenshot_base64`, `gui_panel_action`,
+The MCP adapter for this mode is the Python bridge in `jadx-mcp-server/` (84 tools, port 8650) —
+including 36 `gui_*` tools (`gui_project_action`, `gui_screenshot_base64`, `gui_panel_action`,
 `gui_code_comment`, `gui_open_graph`, `gui_code_action`, `gui_breakpoint_action`, `gui_menu_action`,
-`gui_execute_command`, `gui_widgets`, `gui_widget_action`, `gui_window_screenshot`, …)
-that wrap the full automation surface above. It **requires a running GUI**; with none it fails at
-health check.
+`gui_execute_command`, `gui_widgets`, `gui_widget_action`, `gui_window_screenshot`,
+`gui_open_resource`, `gui_export_package`, …) that wrap the full automation surface above.
+It **requires a running GUI**; with none it fails at health check.
 
-**Limits of GUI automation** (re-verified 2026-12-12; the earlier gaps are now closed):
+### Show resources, export packages, move the viewport, open tree menus
+
+```bash
+# Show a resource in a tab (contents were readable before; now they can be shown)
+curl -s -X POST $B/open-resource -H 'Content-Type: application/json' \
+  -d '{"name":"res/values/strings.xml"}'
+# Write a whole package (recursive) to a directory
+curl -s -X POST $B/export-package -H 'Content-Type: application/json' \
+  -d '{"package":"com.example","path":"/tmp/export","format":"java"}'
+# Move the editor viewport without moving the caret, or with it
+curl -s -X POST $B/editor/action -H 'Content-Type: application/json' \
+  -d '{"action":"scroll_to","line":120}'
+curl -s -X POST $B/editor/action -H 'Content-Type: application/json' \
+  -d '{"action":"scroll_to","offset":4000,"caret":true}'
+# The project tree builds its menu in a mouse listener, so a plain right click finds nothing.
+# Open it for a row, then enumerate the menu under "menu:N" and click an item by path.
+curl -s -X POST $B/widget/action -H 'Content-Type: application/json' \
+  -d '{"action":"context_menu","path":"<tree path>","row":4}'
+curl -s "$B/widgets?window=main" | grep -o 'menu:[^"]*'   # e.g. menu:0, menu:0.0 (rename), ...
+```
+
+`resources.arsc` subfiles are tree-named `values/strings.xml` while the API resource list calls
+them `res/values/strings.xml`; `/open-resource` accepts both, and decodes the archive on demand
+if it has not been expanded yet.
+
+**Limits of GUI automation** (re-verified 2026-12-13; the earlier gaps are now closed):
 
 - ~~Cannot load an APK~~ → `POST /project/action {"action":"open","path":...}` works.
 - ~~Panels cannot be opened/closed~~ → `POST /panel/action` drives tree/editors/quick_tabs/log/debugger.
@@ -212,6 +239,9 @@ health check.
 - ~~Reading `/debug/*` pops the Debugger panel~~ → fixed: the read path no longer initializes the panel.
 - ~~GUI cannot run the 129 analysis commands~~ → `GET /commands` + `POST /execute` now run them in-GUI.
 - ~~Widgets unreachable~~ → `GET /widgets` + `POST /widget/action` click/type/key any component by path.
+- ~~Project-tree context menu unreachable~~ → `POST /widget/action {"action":"context_menu","row":N}` then
+  enumerate/click the resulting menu under `menu:N`.
+- ~~Resources cannot be shown~~ → `POST /open-resource {"name":...}`; ~~no package export~~ → `POST /export-package`.
 - `methods-of-class`, `fields-of-class`, `smali-of-class`, `search-method` still return **plain text**,
   not JSON (kept for client compatibility; use `/execute` for structured equivalents).
 - File-picker dialogs (Open/Save/Export *as UI*) remain human-only; the automation endpoints take an

@@ -151,6 +151,10 @@ public final class CapabilityRegistry {
 				"Hex viewer: search bar, inspector toggle, go-to-offset, info.");
 		add(caps, "export_class", "/export-class", "refactor",
 				"Write one class to a file as java/smali/simple/fallback.");
+		add(caps, "export_package", "/export-package", "refactor",
+				"Write a whole package (all its classes, recursively) to a directory.");
+		add(caps, "open_resource", "/open-resource", "resource",
+				"Show a resource file in a tab, exactly like clicking it in the project tree.");
 		add(caps, "dialog_action", "/dialog/action", "system",
 				"Open built-in dialogs (settings/ADB/Quark/About); take over a modal JFileChooser "
 						+ "(select_file) or clear leftovers (close_all_file_choosers); set the unsaved-project "
@@ -269,6 +273,7 @@ public final class CapabilityRegistry {
 			"/project/action", "/settings/action", "/panel/action", "/search/dialog", "/search/run",
 			"/comment/action", "/graph", "/usage-dialog", "/goto-declaration", "/code/action",
 			"/tab/action", "/editor/action", "/debugger/action", "/hex/action", "/export-class",
+			"/export-package", "/open-resource",
 			"/dialog/action", "/mappings/action", "/navigation/action", "/breakpoint/action",
 			"/menu/action", "/action/run", "/execute", "/widget/action", "/cache-clear");
 }

@@ -13,7 +13,9 @@ short reason, so a regression points straight at the broken capability.
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -223,6 +225,48 @@ def main():
     # expand_all_tree must recurse, not just open the root: the root alone is 1 expanded path.
     check("gui.expand_all_tree recurses", status == 200 and r.get("ok") and expanded_nodes > 1,
           f"expanded {collapsed_nodes}->{expanded_nodes}")
+
+    # Resources are readable over the API but could not be *shown* until /open-resource.
+    status, r = post("/open-resource", {"name": "res/values/strings.xml"})
+    check("open-resource strings", status == 200 and r.get("ok"), str(r)[:80])
+    status, r = post("/open-resource", {"name": "AndroidManifest.xml"})
+    check("open-resource manifest", status == 200 and r.get("ok"), str(r)[:80])
+    status, r = post("/open-resource", {"name": "no/such/file.xml"})
+    check("open-resource reject unknown", status == 400, str(r)[:80])
+
+    # Export a whole package (tree popup's package export) to an explicit directory.
+    export_dir = tempfile.mkdtemp(prefix="jadx-pkg-export-")
+    status, r = post("/export-package", {"package": CLS.rsplit(".", 1)[0], "path": export_dir,
+                                         "format": "java"})
+    written = [f for _root, _dirs, files in os.walk(export_dir) for f in files]
+    check("export-package writes files", status == 200 and len(written) >= 1, f"{len(written)} files")
+
+    # The editor viewport can move without moving the caret, then with it. (Open a class first:
+    # the editor actions act on the selected tab, and /open-resource above left a resource tab.)
+    post("/gui/action", {"action": "open_class", "class_name": CLS})
+    status, r = post("/editor/action", {"action": "viewport"})
+    check("editor.viewport", status == 200 and "y" in (r or {}), str(r)[:80])
+    status, r = post("/editor/action", {"action": "scroll_to", "line": 10})
+    check("editor.scroll_to line", status == 200 and r.get("ok"), str(r)[:80])
+    status, r = post("/editor/action", {"action": "scroll_to", "offset": 30, "caret": True})
+    check("editor.scroll_to caret", status == 200 and r.get("ok"), str(r)[:80])
+
+    # The project tree builds its context menu in a mouse listener; context_menu makes it
+    # reachable, and the menu is enumerable by path afterwards.
+    status, widgets = get("/widgets?window=main")
+    trees = [w["path"] for w in widgets.get("components", [])
+             if w.get("type") == "JTree" and w.get("showing")] if isinstance(widgets, dict) else []
+    if trees:
+        menu_rows = 0
+        for row in range(0, 12):
+            status, r = post("/widget/action", {"action": "context_menu", "path": trees[0], "row": row})
+            if isinstance(r, dict) and r.get("entries", 0) >= 1:
+                menu_rows += 1
+                status, widgets = get("/widgets?window=main")
+                if any("menu:" in w["path"] for w in widgets.get("components", [])):
+                    break
+        check("tree.context_menu reachable", menu_rows >= 1 and
+              any("menu:" in w["path"] for w in widgets.get("components", [])), f"{menu_rows} rows")
 
     # Expected-failure paths: the API must reject them with 400, not 500 or 200.
     status, r = post("/gui/action", {"action": "open_class", "class_name": "no.such.Cls"})
